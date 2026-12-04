@@ -707,6 +707,10 @@ unsafe extern "system" fn collect_window(window: HWND, lparam: LPARAM) -> window
     true.into()
 }
 
+pub fn is_app_running(id: &str) -> bool {
+    running_apps().iter().any(|app| app.id.eq_ignore_ascii_case(id))
+}
+
 /// The apps that have a visible window with a title.
 pub fn running_apps() -> Vec<AppInfo> {
     let mut apps: Vec<AppInfo> = Vec::new();

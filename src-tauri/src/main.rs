@@ -36,6 +36,15 @@ use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, Wind
 
 use state::{lock, Plume};
 
+/// Bundle identifier of Plume 1, the Mac-only app Plume 2 replaces.
+const PLUME_1: &str = "com.solalgaujard.dictee";
+
+/// True from the second call on: the warning about Plume 1 is shown once.
+fn warned_about_plume_1() -> bool {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Started at login: the window stays closed, Plume waits in the menu bar.
 const HIDDEN_FLAG: &str = "--hidden";
 
@@ -172,6 +181,20 @@ pub fn show_main(app: &AppHandle) {
 /// granted, the app keeps trying, so that dictation works the moment the user ticks the box.
 fn start_listener(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) {
     std::thread::spawn(move || loop {
+        // Plume 1 (the Mac-only app) hears the same key: with both listening, every dictation would be written
+        // twice. Plume 2 waits for it to quit, and says so.
+        if cfg!(target_os = "macos") && std::env::var_os("PLUME_DATA_DIR").is_none() && plume_platform::is_app_running(PLUME_1) {
+            if !warned_about_plume_1() {
+                log::warn!("Plume 1 is running: not listening to the dictation key until it quits");
+                let text = plume.lang().pick(
+                    "Plume 1 tourne encore : quitte-la (menu de la plume > Quitter) pour dicter avec Plume 2",
+                    "Plume 1 is still running: quit it (feather menu > Quit) to dictate with Plume 2",
+                );
+                plume.pill.flash(&plume, text, true, 8.0);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        }
         match InputListener::start(plume.hotkey(), controller::input_handler(plume.clone(), machine.clone())) {
             Ok(listener) => {
                 *lock(&plume.listener) = Some(listener);

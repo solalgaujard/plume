@@ -771,6 +771,18 @@ pub fn app_info(id: &str) -> Option<AppInfo> {
     })
 }
 
+pub fn is_app_running(id: &str) -> bool {
+    autoreleasepool(|_| unsafe {
+        let apps: *mut objc2::runtime::AnyObject =
+            msg_send![class!(NSRunningApplication), runningApplicationsWithBundleIdentifier: &*NSString::from_str(id)];
+        if apps.is_null() {
+            return false;
+        }
+        let count: usize = msg_send![apps, count];
+        count > 0
+    })
+}
+
 pub fn running_apps() -> Vec<AppInfo> {
     autoreleasepool(|_| unsafe {
         let workspace = NSWorkspace::sharedWorkspace();

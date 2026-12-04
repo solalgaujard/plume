@@ -58,3 +58,6 @@ pub fn app_info(_id: &str) -> Option<AppInfo> {
 pub fn running_apps() -> Vec<AppInfo> {
     Vec::new()
 }
+pub fn is_app_running(_id: &str) -> bool {
+    false
+}

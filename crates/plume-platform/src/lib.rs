@@ -253,6 +253,11 @@ pub fn running_apps() -> Vec<AppInfo> {
     imp::running_apps()
 }
 
+/// Whether an app with this identifier is running now. Cheap: no icons, no window list.
+pub fn is_app_running(id: &str) -> bool {
+    imp::is_app_running(id)
+}
+
 /// Bytes as base64 (for data URLs), without a dependency.
 pub fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

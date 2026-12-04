@@ -179,6 +179,12 @@ pub fn selected_text_by_copy() -> Option<String> {
     imp::selected_text_by_copy()
 }
 
+/// What the focused field answers to each question Plume asks it (kinds and lengths, never the text), for the
+/// diagnostics of a system where reading fields fails. Empty where there is nothing more to say.
+pub fn describe_focus() -> String {
+    imp::describe_focus()
+}
+
 /// Electron apps on Mac only build their accessibility tree when asked: ask (or stop asking) for this app.
 /// No effect elsewhere.
 pub fn set_accessibility_tree(pid: u32, on: bool) {

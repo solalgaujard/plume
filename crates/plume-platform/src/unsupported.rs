@@ -61,3 +61,6 @@ pub fn running_apps() -> Vec<AppInfo> {
 pub fn is_app_running(_id: &str) -> bool {
     false
 }
+pub fn describe_focus() -> String {
+    String::new()
+}

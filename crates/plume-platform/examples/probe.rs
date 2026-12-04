@@ -19,6 +19,7 @@ fn main() {
     println!("focused text: {:?} chars", focused_text().map(|t| t.chars().count()));
     println!("char before cursor: {}", if char_before_cursor().is_some() { "yes" } else { "none" });
     println!("selected text: {:?} chars", selected_text().map(|t| t.chars().count()));
+    println!("focused field: {}", describe_focus());
     if let Some(id) = std::env::args().nth(2) {
         println!("{id} is running: {}", is_app_running(&id));
     }

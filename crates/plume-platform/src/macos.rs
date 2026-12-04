@@ -368,6 +368,18 @@ pub fn selected_text() -> Option<String> {
     field.string("AXSelectedText")
 }
 
+pub fn describe_focus() -> String {
+    match Element::focused() {
+        None => "no focused element".into(),
+        Some(field) => format!(
+            "role={} value={:?} selection={:?}",
+            field.string("AXRole").unwrap_or_default(),
+            field.string("AXValue").map(|v| v.chars().count()),
+            field.selected_range().map(|r| (r.location, r.length))
+        ),
+    }
+}
+
 pub fn set_accessibility_tree(pid: u32, on: bool) {
     let Some(app) = Element::application(pid as i32) else { return };
     let name = CFString::new("AXManualAccessibility");

@@ -6,7 +6,7 @@ use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, PWSTR};
+use windows::core::{w, Interface, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
@@ -20,8 +20,8 @@ use windows::Win32::System::Threading::{
     GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationValuePattern, TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextPattern2,
+    IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
@@ -529,20 +529,100 @@ pub fn focused_text() -> Option<String> {
     }
 }
 
-pub fn char_before_cursor() -> Option<char> {
-    let element = focused_element()?;
-    let pattern = text_pattern(&element)?;
-    let selection = first_selection(&pattern)?;
+/// The character just before a range that starts at the caret.
+fn char_before(range: &IUIAutomationTextRange) -> Option<char> {
     unsafe {
-        let before = selection.Clone().ok()?;
+        let before = range.Clone().ok()?;
         // Stretch the start one character back, then read up to the old start.
         let moved = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).ok()?;
         if moved == 0 {
             return None;
         }
-        let selected = selection.GetText(-1).ok()?.to_string();
+        let selected = range.GetText(-1).map(|t| t.to_string()).unwrap_or_default();
         let text = before.GetText(-1).ok()?.to_string();
         text.strip_suffix(selected.as_str()).unwrap_or(&text).chars().last()
+    }
+}
+
+/// Caret of a classic edit control (Notepad, many dialogs), which answers a window message when it has no
+/// text pattern: the character before it, read from the value of the field.
+fn char_before_in_edit_control(element: &IUIAutomationElement) -> Option<char> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, SendMessageW, GUITHREADINFO};
+    const EM_GETSEL: u32 = 0x00B0;
+    unsafe {
+        let window = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(window, None);
+        let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        GetGUIThreadInfo(thread, &mut info).ok()?;
+        if info.hwndFocus.0.is_null() {
+            return None;
+        }
+        // The answer packs the start of the selection in its low word (fields under 65 535 characters).
+        let answer = SendMessageW(info.hwndFocus, EM_GETSEL, None, None).0 as usize;
+        let start = answer & 0xFFFF;
+        if start == 0 || start == 0xFFFF {
+            return None;
+        }
+        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?.CurrentValue().ok()?.to_string();
+        let units: Vec<u16> = value.encode_utf16().collect();
+        char::decode_utf16(units.get(..start)?.iter().copied()).last()?.ok()
+    }
+}
+
+pub fn char_before_cursor() -> Option<char> {
+    let element = focused_element()?;
+    if let Some(pattern) = text_pattern(&element) {
+        // The caret itself where the app gives it, the start of the selection otherwise.
+        let caret = unsafe {
+            pattern.cast::<IUIAutomationTextPattern2>().ok().and_then(|p2| {
+                let mut active = windows::core::BOOL(0);
+                p2.GetCaretRange(&mut active).ok()
+            })
+        };
+        if let Some(found) = caret.or_else(|| first_selection(&pattern)).and_then(|range| char_before(&range)) {
+            return Some(found);
+        }
+    }
+    char_before_in_edit_control(&element)
+}
+
+/// What the focused field answers to each question Plume asks it: for diagnostics, never the text itself.
+pub fn describe_focus() -> String {
+    let Some(element) = focused_element() else { return "no focused element".into() };
+    unsafe {
+        let class = element.CurrentClassName().map(|s| s.to_string()).unwrap_or_default();
+        let framework = element.CurrentFrameworkId().map(|s| s.to_string()).unwrap_or_default();
+        let control = element.CurrentControlType().map(|t| t.0).unwrap_or(0);
+        let mut out = format!("class={class} framework={framework} controlType={control}");
+        match element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            Ok(value) => out += &format!(" value={:?}", value.CurrentValue().map(|v| v.to_string().chars().count()).map_err(|e| e.code().0)),
+            Err(error) => out += &format!(" value=none({:#x})", error.code().0),
+        }
+        match element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
+            Err(error) => out += &format!(" text=none({:#x})", error.code().0),
+            Ok(pattern) => {
+                out += &format!(" text=yes document={:?}", pattern.DocumentRange().and_then(|r| r.GetText(-1)).map(|t| t.to_string().chars().count()).map_err(|e| e.code().0));
+                match pattern.GetSelection() {
+                    Err(error) => out += &format!(" selection=error({:#x})", error.code().0),
+                    Ok(ranges) => {
+                        let length = ranges.Length().unwrap_or(-1);
+                        out += &format!(" selections={length}");
+                        if let Ok(range) = ranges.GetElement(0) {
+                            out += &format!(" selected={:?}", range.GetText(-1).map(|t| t.to_string().chars().count()).map_err(|e| e.code().0));
+                            if let Ok(copy) = range.Clone() {
+                                out += &format!(" moveBack={:?}", copy.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).map_err(|e| e.code().0));
+                            }
+                        }
+                    }
+                }
+                let caret = pattern.cast::<IUIAutomationTextPattern2>().map(|p2| {
+                    let mut active = windows::core::BOOL(0);
+                    p2.GetCaretRange(&mut active).is_ok()
+                });
+                out += &format!(" caretRange={caret:?}");
+            }
+        }
+        out
     }
 }
 

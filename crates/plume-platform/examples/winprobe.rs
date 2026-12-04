@@ -137,10 +137,19 @@ fn main() {
         field.as_deref().is_some_and(|t| t.contains(TEXT)),
         format!("field holds {:?} characters", field.as_ref().map(|t| t.chars().count())),
     );
+    println!("focused field: {}", describe_focus());
     let before = char_before_cursor();
     check("character before the cursor", before == Some('.'), format!("{before:?}"));
     let selected = selected_text();
-    check("selection", selected.as_deref() == Some(""), format!("{selected:?}"));
+    // A field that does not expose its selection is not a failure: Plume then reads it by copying.
+    check(
+        "selection",
+        matches!(selected.as_deref(), Some("") | None),
+        match &selected {
+            Some(_) => "exposed by the field, nothing selected".to_string(),
+            None => "not exposed by this field: command mode will copy the selection instead".to_string(),
+        },
+    );
 
     // A second insertion: the space before it is decided from what precedes the cursor.
     let mut next = "Deuxième phrase.".to_string();

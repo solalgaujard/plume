@@ -90,7 +90,7 @@ jobs:
         run: cargo run --release -p plume-platform --example winprobe
 
       - name: Windows — a whole dictation in the real app (file for microphone, scripted key, text read in Notepad)
-        if: runner.os == 'Windows'
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: |
           cargo build --release -p plume --features custom-protocol

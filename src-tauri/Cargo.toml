@@ -1,0 +1,36 @@
+[package]
+name = "plume"
+description = "Local voice dictation, everywhere you type."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+plume-core = { path = "../crates/plume-core" }
+plume-engine = { path = "../crates/plume-engine" }
+plume-platform = { path = "../crates/plume-platform" }
+tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+serde.workspace = true
+serde_json.workspace = true
+log = { version = "0.4", features = ["std"] }
+keyring = { version = "3", features = ["apple-native", "windows-native"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSObject", "NSArray", "NSProcessInfo"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSColor", "NSVisualEffectView", "NSResponder", "NSGraphics", "NSApplication", "NSAppearance", "NSScreen", "NSPanel"] }
+objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
+
+[features]
+default = []
+# Serves the built interface from inside the app (set by `tauri build`).
+custom-protocol = ["tauri/custom-protocol"]
+vulkan = ["plume-engine/vulkan"]
+cuda = ["plume-engine/cuda"]

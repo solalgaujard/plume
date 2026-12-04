@@ -1,0 +1,337 @@
+/*
+ * The pill. Always dark: ivory ink on night, whatever the theme of the app.
+ * With the system glass (`data-glass="true"`): the glass is behind the web view, on a light ink layer (42 %) that
+ * keeps it dark on a white page; the engine draws both and follows the shape the pill sends. The pill adds a sheen
+ * that catches the top and a half-point edge. Without glass: an almost opaque ink, with the same edge.
+ */
+@import './tokens.css';
+
+html.pill *,
+html.pill *::before,
+html.pill *::after {
+  box-sizing: border-box;
+}
+html.pill,
+html.pill body,
+html.pill #root {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+html.pill {
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+.pill-root {
+  --ivory: #f4eee6;
+  --on-ink: #1c1b1e;
+  --pill-dot: #f2b45a;
+  position: relative;
+  width: 480px;
+  height: 84px;
+  contain: strict;
+  color: var(--ivory);
+}
+
+.pill-measure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+  width: max-content;
+}
+
+/* Hover and click area at rest, wider than the line. */
+.pill-start-zone {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  translate: -50% 0;
+  border-radius: 999px;
+}
+
+.pill-shell {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  translate: -50% 0;
+  width: 40px;
+  height: 8px;
+  border-radius: 4px;
+  overflow: hidden;
+  transition: opacity 300ms var(--ease-out), scale 120ms var(--ease-out);
+}
+.pill-root[data-phase='hidden'] .pill-shell {
+  opacity: 0;
+}
+.pill-root[data-phase='idle'][data-pressed='start'] .pill-shell {
+  scale: 0.96;
+}
+
+/* Without glass: an almost opaque ink. */
+.pill-ink {
+  position: absolute;
+  inset: 0;
+  background: rgb(22 21 23 / 0.94);
+}
+.pill-root[data-open='false'] .pill-ink {
+  background: rgb(22 21 23 / 0.8);
+}
+/* The sheen and the half-point edge of the glass. */
+.pill-sheen {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(to bottom, rgb(255 255 255 / 0.14), rgb(255 255 255 / 0) 50%);
+  box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.32), inset 0 0 0 0.5px rgb(255 255 255 / 0.12);
+}
+.pill-root[data-open='false'] .pill-sheen {
+  background: linear-gradient(to bottom, rgb(255 255 255 / 0.08), rgb(255 255 255 / 0) 50%);
+}
+
+/* With the system glass, the ink layer sits under the glass, where the engine draws it: glass takes the
+   look of what is behind it, and an ink layer above it would leave it light on a white page. The page only
+   adds the sheen and the edge. (The preview board has no real glass and keeps a layer of its own.) */
+html[data-glass='true'] .pill-ink {
+  background: transparent;
+}
+.board-col[data-glass='true'] .pill-ink {
+  background: rgb(22 21 23 / 0.42);
+}
+.board-col[data-glass='true'] .pill-root[data-open='false'] .pill-ink {
+  background: rgb(22 21 23 / 0.3);
+}
+
+.pill-clip {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: inherit;
+  overflow: hidden;
+}
+/* The content is cut to the shape: while it opens, it uncovers; it never overflows. */
+.pill-content {
+  grid-area: 1 / 1;
+  width: max-content;
+  animation: pill-fade 120ms var(--ease-out);
+}
+.pill-content.is-leaving {
+  animation: none;
+  opacity: 0;
+  transition: opacity 120ms var(--ease-out);
+  @starting-style {
+    opacity: 1;
+  }
+}
+@keyframes pill-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.pill-idle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 12px;
+}
+.pill-hint {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 13px;
+  white-space: nowrap;
+  color: rgb(244 238 230 / 0.9);
+}
+.pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pill-dot);
+  flex-shrink: 0;
+}
+.pill-dot.is-large {
+  width: 7px;
+  height: 7px;
+}
+.pill-dot.is-ring {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--pill-dot);
+}
+
+.pill-active {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 36px;
+  max-width: 440px;
+  padding: 8px 14px;
+}
+.pill-mode {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 13px;
+  color: var(--pill-dot);
+  white-space: nowrap;
+}
+.pill-message {
+  align-items: center;
+}
+.pill-text {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 15px;
+  color: rgb(244 238 230 / 0.95);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 400px;
+}
+.pill-error {
+  color: #f0908a;
+  flex-shrink: 0;
+}
+.pill-clock {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 13px;
+  font-variant-numeric: tabular-nums;
+  color: rgb(244 238 230 / 0.6);
+}
+
+.pill-wave,
+.pill-writing {
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 24px;
+}
+.pill-wave > span,
+.pill-writing > span {
+  width: 3px;
+  border-radius: 1.5px;
+  background: var(--ivory);
+  flex-shrink: 0;
+}
+.pill-wave > span {
+  transition: height 70ms linear, opacity 70ms linear;
+}
+/* Plume writes: the bars lie still, a wave of light runs through them from left to right. */
+.pill-writing > span {
+  height: 4.5px;
+  opacity: 0.59;
+  animation: pill-write 1.047s ease-in-out infinite alternate;
+}
+.pill-writing.is-still > span {
+  animation: none;
+}
+@keyframes pill-write {
+  from {
+    height: 3px;
+    opacity: 0.28;
+  }
+  to {
+    height: 6px;
+    opacity: 0.9;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pill-writing > span {
+    animation: none;
+  }
+}
+
+.pill-cancel {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgb(244 238 230 / 0.1);
+  color: rgb(244 238 230 / 0.7);
+  flex-shrink: 0;
+  transition: background-color 100ms var(--ease-out), color 100ms var(--ease-out), scale 100ms var(--ease-out);
+}
+.pill-cancel.is-hot {
+  background: rgb(244 238 230 / 0.2);
+  color: var(--ivory);
+}
+.pill-cancel.is-pressed {
+  scale: 0.92;
+}
+.pill-finish {
+  display: grid;
+  place-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  background: rgb(244 238 230 / 0.88);
+  color: var(--on-ink);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 100ms var(--ease-out), scale 100ms var(--ease-out);
+}
+.pill-finish.is-hot {
+  background: var(--ivory);
+}
+.pill-finish.is-pressed {
+  scale: 0.95;
+}
+
+/* ─── Board (browser preview only) ────────────────────────────────────────────────────────────────────────── */
+
+html.pill-board-page,
+html.pill-board-page body,
+html.pill-board-page #root {
+  height: auto;
+  overflow: visible;
+  background: #fff;
+}
+.board {
+  display: flex;
+  width: max-content;
+}
+.board-col {
+  width: 500px;
+  padding: 0 10px;
+  background: #fff;
+  color: rgb(0 0 0 / 0.6);
+}
+.board-col.is-dark {
+  background: #1b1b1f;
+  color: rgb(255 255 255 / 0.6);
+}
+.board-caption {
+  padding: 8px 2px 0;
+  font-size: 11px;
+}
+.board-cell {
+  padding: 4px 0;
+}
+.board-label {
+  padding-left: 2px;
+  font-size: 11px;
+  line-height: 13px;
+}
+.board-frame .pill-root {
+  height: 72px;
+}
+/* Simulated system glass: a blur of the background behind the pill (the real one is drawn by the system). */
+.board-col[data-glass='true'] .pill-shell {
+  backdrop-filter: blur(24px) saturate(1.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  background: rgb(36 36 40 / 0.6);
+}
+.board-col[data-glass='true'].is-dark .pill-shell {
+  background: rgb(60 60 64 / 0.35);
+}

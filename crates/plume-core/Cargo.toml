@@ -1,0 +1,19 @@
+[package]
+name = "plume-core"
+description = "Plume's pure logic: text rules, guards, learning, chunking, history, settings. No OS, no UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+fancy-regex = "0.14"
+unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

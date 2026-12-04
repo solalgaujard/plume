@@ -1,0 +1,12 @@
+target/
+node_modules/
+dist/
+ui/dist/
+src-tauri/gen/
+*.log
+.DS_Store
+/models/
+/snapshots/
+/private/
+HANDOFF.md
+JOURNAL.md

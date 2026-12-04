@@ -1,0 +1,616 @@
+/* ─── Buttons ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* Hover is immediate and barely visible; press is seen (0.97 in 120 ms); nothing moves. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 11px;
+  border-radius: var(--radius-small);
+  font-size: var(--size-secondary);
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform var(--press) var(--ease-out);
+}
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn:disabled {
+  opacity: 0.4;
+}
+.btn-compact {
+  min-width: 26px;
+  padding: 0 6px;
+}
+.btn-primary {
+  background: var(--text);
+  color: var(--background);
+}
+.btn-secondary {
+  background: var(--hover);
+  color: var(--text);
+}
+.btn-quiet {
+  background: transparent;
+  color: var(--muted);
+}
+.btn-destructive {
+  background: transparent;
+  color: var(--negative);
+}
+@media (hover: hover) {
+  .btn-primary:hover:not(:disabled) {
+    background: rgb(var(--text-rgb) / 0.84);
+  }
+  .btn-secondary:hover:not(:disabled),
+  .btn-quiet:hover:not(:disabled) {
+    background: var(--selected);
+    color: var(--text);
+  }
+  .btn-destructive:hover:not(:disabled) {
+    background: rgb(var(--negative-rgb) / 0.12);
+  }
+}
+.btn-destructive-solid {
+  background: var(--negative);
+  color: #fff;
+}
+@media (hover: hover) {
+  .btn-destructive-solid:hover:not(:disabled) {
+    background: rgb(var(--negative-rgb) / 0.88);
+  }
+}
+
+.link {
+  font-size: var(--size-secondary);
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+@media (hover: hover) {
+  .link:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+}
+.link:active {
+  opacity: 0.6;
+}
+
+/* Action button: both labels share one cell, so the width never changes; the done state is saffron. */
+.action-label {
+  display: inline-grid;
+}
+.action-label > span {
+  grid-area: 1 / 1;
+  transition: opacity 150ms var(--ease-out);
+}
+.action-label-b,
+.action.is-done .action-label-a {
+  opacity: 0;
+}
+.action.is-done .action-label-b {
+  opacity: 1;
+}
+.action-icon {
+  display: inline-grid;
+  width: 14px;
+  place-items: center;
+}
+.action-icon > .icon {
+  grid-area: 1 / 1;
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+}
+.action-icon-b {
+  opacity: 0;
+  transform: scale(0.6);
+}
+.action.is-done .action-icon-a {
+  opacity: 0;
+  transform: scale(0.6);
+}
+.action.is-done .action-icon-b {
+  opacity: 1;
+  transform: none;
+}
+.action.is-done {
+  color: var(--accent);
+}
+.btn-primary.action.is-done {
+  color: var(--background);
+}
+
+/* ─── Small things ────────────────────────────────────────────────────────────────────────────────────────── */
+
+.tag {
+  display: inline-block;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  font-size: var(--size-small);
+  font-weight: 500;
+  line-height: 13px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.tag-neutral {
+  color: var(--muted);
+  background: rgb(var(--text-rgb) / 0.07);
+}
+.tag-accent {
+  color: var(--accent);
+  background: rgb(var(--accent-rgb) / 0.12);
+}
+.tag-negative {
+  color: var(--negative);
+  background: rgb(var(--negative-rgb) / 0.12);
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5.5px;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  /* The foot of the key: a hint of depth at the bottom, like on a keyboard. */
+  box-shadow: 0 1px 0 var(--line);
+  font-family: var(--font-ui);
+  font-size: var(--size-small);
+  font-weight: 500;
+  line-height: 13px;
+  color: var(--text);
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.dot {
+  display: inline-block;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.dot-on {
+  background: var(--dot);
+}
+.dot-ring {
+  box-shadow: inset 0 0 0 1.5px var(--dot);
+}
+.dot-off {
+  background: color-mix(in srgb, var(--faint) 50%, transparent);
+}
+.dot-alert {
+  background: var(--negative);
+}
+
+.icon {
+  flex-shrink: 0;
+  display: block;
+}
+
+.spinner {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid rgb(var(--text-rgb) / 0.15);
+  border-top-color: var(--muted);
+  animation: spin 700ms linear infinite;
+  flex-shrink: 0;
+}
+@keyframes spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+/* ─── Controls ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+/* Switch, after the macOS small switch. Saffron when on: the dot of the logo. */
+.switch {
+  position: relative;
+  width: 42px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--switch-off);
+  flex-shrink: 0;
+  transition: background-color 150ms var(--ease-out);
+}
+.switch[aria-checked='true'] {
+  background: var(--dot);
+}
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 26px;
+  height: 16px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 0.5px 1.5px rgb(0 0 0 / 0.25), 0 0 0 0.5px rgb(0 0 0 / 0.04);
+  transition: transform 160ms var(--ease-out);
+}
+.switch[aria-checked='true'] .switch-knob {
+  transform: translateX(12px);
+}
+.switch:active .switch-knob {
+  width: 29px;
+}
+.switch[aria-checked='true']:active .switch-knob {
+  transform: translateX(9px);
+}
+.switch:disabled {
+  opacity: 0.4;
+}
+
+/* Segmented control: a grey track, the chosen part a darker flat grey (selection as a flat grey, like Raycast). */
+.segmented {
+  display: inline-flex;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  background: var(--control);
+  flex-shrink: 0;
+}
+.segment {
+  position: relative;
+  flex: 1 1 0;
+  padding: 0 12px;
+  border-radius: 6px;
+  font-size: var(--size-label);
+  line-height: 24px;
+  white-space: nowrap;
+  color: var(--text);
+}
+/* A hairline between two unselected parts, as in AppKit. */
+.segment + .segment::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: rgb(var(--text-rgb) / 0.12);
+}
+.segment[aria-checked='true'],
+.segment[aria-checked='true'] + .segment {
+  --sep: 0;
+}
+.segment[aria-checked='true']::before,
+.segment[aria-checked='true'] + .segment::before {
+  opacity: 0;
+}
+.segment[aria-checked='true'] {
+  background: var(--control-selected);
+}
+.segment:active {
+  background: rgb(var(--text-rgb) / 0.1);
+}
+.segment[aria-checked='true']:active {
+  background: var(--control-selected);
+}
+
+/* Pop-up menu: the native <select> is laid invisible over a drawn button, which sizes to its value. */
+.select {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 24px;
+  max-width: 300px;
+  padding: 0 7px 0 10px;
+  border-radius: 6px;
+  background: var(--control);
+  font-size: var(--size-label);
+  line-height: 16px;
+  flex-shrink: 1;
+  min-width: 0;
+}
+.select-value {
+  display: inline-grid;
+  overflow: hidden;
+}
+/* Every label in one cell: the button is as wide as its widest choice, like an AppKit pop-up button. */
+.select-value > span {
+  grid-area: 1 / 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.select-value > span:not(.is-current) {
+  visibility: hidden;
+}
+.select-chevrons {
+  color: var(--text);
+  opacity: 0.85;
+}
+.select select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  appearance: none;
+  border: 0;
+  font-size: var(--size-label);
+  /* The system draws the open menu from these (WebView2 in dark mode otherwise shows white on white). */
+  background-color: var(--raised);
+  color: var(--text);
+}
+.select option {
+  background-color: var(--raised);
+  color: var(--text);
+}
+.select:has(select:focus-visible) {
+  outline: 2px solid rgb(var(--accent-rgb) / 0.55);
+  outline-offset: 1px;
+}
+.select:active {
+  background: var(--control-selected);
+}
+
+/* Search capsule. */
+.search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1.5px transparent;
+  color: var(--faint);
+}
+.search:focus-within {
+  box-shadow: inset 0 0 0 1.5px rgb(var(--accent-rgb) / 0.7);
+}
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: var(--size-label);
+  color: var(--text);
+  appearance: none;
+}
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+.search input::placeholder {
+  color: var(--faint);
+}
+.search input:focus-visible {
+  outline: none;
+}
+.search-clear {
+  display: grid;
+  place-items: center;
+  color: var(--faint);
+}
+
+.field {
+  height: 28px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0 9px;
+  border-radius: var(--radius-small);
+  border: 0;
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+}
+.field::placeholder {
+  color: var(--faint);
+}
+.field:focus,
+.field:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px rgb(var(--accent-rgb) / 0.7);
+}
+.field-multi {
+  display: block;
+  width: 100%;
+  height: auto;
+  padding: 6px 9px;
+  resize: none;
+  line-height: 18px;
+}
+.field-reading {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  font-size: var(--size-reading);
+  line-height: 24px;
+  resize: none;
+  box-shadow: inset 0 0 0 1.5px rgb(var(--accent-rgb) / 0.7);
+}
+
+/* ─── Menu, dialog, toast ─────────────────────────────────────────────────────────────────────────────────── */
+
+.menu {
+  position: relative;
+  display: inline-flex;
+}
+.menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  min-width: 26px;
+  justify-content: center;
+  border-radius: var(--radius-small);
+  color: var(--muted);
+}
+.menu.is-active .menu-trigger {
+  color: var(--accent);
+}
+@media (hover: hover) {
+  .menu-trigger:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+.menu-text .menu-trigger {
+  padding: 0 4px;
+  font-size: var(--size-secondary);
+  font-weight: 500;
+  color: var(--text);
+}
+/* What floats gets the only shadows of the app. */
+.menu-list {
+  position: absolute;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 220px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.12), 0 8px 28px rgb(0 0 0 / 0.16);
+  animation: menu-in 140ms var(--ease-out);
+  transform-origin: top right;
+}
+.menu-start {
+  left: 0;
+  transform-origin: top left;
+}
+.menu-end {
+  right: 0;
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  padding: 0 10px 0 4px;
+  border-radius: 6px;
+  font-size: var(--size-label);
+  text-align: left;
+  white-space: nowrap;
+  color: var(--text);
+}
+.menu-item:disabled {
+  opacity: 0.4;
+}
+.menu-item.is-destructive {
+  color: var(--negative);
+}
+.menu-item:focus-visible {
+  outline: none;
+}
+.menu-item:not(:disabled):hover,
+.menu-item:not(:disabled):focus-visible {
+  background: var(--selected);
+}
+.menu-check {
+  width: 18px;
+  text-align: center;
+  font-size: var(--size-small);
+}
+.menu-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: var(--line);
+}
+.menu-empty {
+  padding: 5px 10px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.dialog {
+  width: 360px;
+  padding: 20px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 0.14), 0 18px 48px rgb(0 0 0 / 0.22);
+}
+.dialog[open] {
+  animation: dialog-in 200ms var(--ease-out);
+}
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+.dialog::backdrop {
+  background: rgb(0 0 0 / 0.12);
+}
+.dialog-text {
+  margin-top: 6px;
+  font-size: var(--size-label);
+  line-height: 18px;
+  color: var(--muted);
+}
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.toast-zone {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 30;
+}
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 38px;
+  max-width: calc(100% - 48px);
+  padding: 0 16px;
+  border-radius: 19px;
+  background: var(--night);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 6px 28px rgb(0 0 0 / 0.2);
+  pointer-events: auto;
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.toast.is-leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.toast-text {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: rgb(255 255 255 / 0.94);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.toast-action {
+  font-size: var(--size-label);
+  font-weight: 600;
+  color: var(--saffron);
+  white-space: nowrap;
+}
+.toast-action:active {
+  opacity: 0.7;
+}

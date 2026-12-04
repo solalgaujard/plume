@@ -1,0 +1,790 @@
+//! Windows adapter: low-level keyboard and mouse hooks for the dictation key and the pill, clipboard and
+//! Ctrl+V for insertion, UI Automation to read the field in front.
+
+use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use windows::core::{w, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextRange,
+    IUIAutomationValuePattern, TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowTextW,
+    GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+};
+
+use crate::{AppInfo, FrontApp, Hotkey, InputEvent, InputHandler, Key, Permission, PermissionKind, PlatformError};
+
+/// Marks the key presses Plume sends itself, so that the hook ignores them ("DICT").
+const MARKER: usize = 0x4449_4354;
+const VK_V: u16 = 0x56;
+const VK_C: u16 = 0x43;
+/// An unassigned virtual key. Sent while the Windows key is down, it keeps the Start menu from opening when
+/// the key is released (the same trick as AutoHotkey's menu mask key).
+const VK_MASK: u16 = 0xE8;
+const CF_UNICODETEXT: u32 = 13;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Keyboard and mouse hooks
+// ---------------------------------------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Keys {
+    left_ctrl: bool,
+    right_ctrl: bool,
+    left_win: bool,
+    right_win: bool,
+    shift: bool,
+    alt: bool,
+    /// The dictation key (or combination) is currently held.
+    hotkey_down: bool,
+}
+
+struct Hooked {
+    handler: InputHandler,
+    keys: Keys,
+}
+
+/// Hook procedures receive no user data: the state of the one listener lives here.
+static HOOKED: Mutex<Option<Hooked>> = Mutex::new(None);
+static HOTKEY: AtomicU8 = AtomicU8::new(0);
+
+fn encode(hotkey: Hotkey) -> u8 {
+    match hotkey {
+        Hotkey::RightControl => 1,
+        _ => 0, // Ctrl+Win, and any key this system does not have
+    }
+}
+
+fn current_hotkey() -> Hotkey {
+    if HOTKEY.load(Ordering::Relaxed) == 1 {
+        Hotkey::RightControl
+    } else {
+        Hotkey::CtrlWin
+    }
+}
+
+pub struct InputListener {
+    thread_id: AtomicU32,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl InputListener {
+    pub fn start(hotkey: Hotkey, handler: InputHandler) -> Result<InputListener, PlatformError> {
+        {
+            let mut hooked = HOOKED.lock().unwrap_or_else(|p| p.into_inner());
+            if hooked.is_some() {
+                return Err(PlatformError::Other("the keyboard listener is already running".into()));
+            }
+            *hooked = Some(Hooked { handler, keys: Keys::default() });
+        }
+        HOTKEY.store(encode(hotkey), Ordering::Relaxed);
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<u32, String>>();
+        let thread = std::thread::Builder::new()
+            .name("plume-input".into())
+            .spawn(move || unsafe {
+                // Low-level hooks are called on the thread that installed them, which must pump messages.
+                let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0);
+                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);
+                let (keyboard, mouse) = match (keyboard, mouse) {
+                    (Ok(k), Ok(m)) => (k, m),
+                    (k, m) => {
+                        if let Ok(k) = k {
+                            let _ = UnhookWindowsHookEx(k);
+                        }
+                        if let Ok(m) = m {
+                            let _ = UnhookWindowsHookEx(m);
+                        }
+                        let _ = ready_tx.send(Err("the keyboard hook could not be installed".into()));
+                        return;
+                    }
+                };
+                let _ = ready_tx.send(Ok(GetCurrentThreadId()));
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+                let _ = UnhookWindowsHookEx(keyboard);
+                let _ = UnhookWindowsHookEx(mouse);
+            })
+            .map_err(|e| PlatformError::Other(e.to_string()))?;
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(thread_id)) => {
+                Ok(InputListener { thread_id: AtomicU32::new(thread_id), thread: Mutex::new(Some(thread)) })
+            }
+            Ok(Err(message)) => {
+                *HOOKED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                Err(PlatformError::Other(message))
+            }
+            Err(_) => {
+                *HOOKED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                Err(PlatformError::Other("the keyboard listener did not start".into()))
+            }
+        }
+    }
+
+    pub fn set_hotkey(&self, hotkey: Hotkey) {
+        HOTKEY.store(encode(hotkey), Ordering::Relaxed);
+        if let Some(hooked) = HOOKED.lock().unwrap_or_else(|p| p.into_inner()).as_mut() {
+            hooked.keys.hotkey_down = false;
+        }
+    }
+}
+
+impl Drop for InputListener {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = PostThreadMessageW(self.thread_id.load(Ordering::Relaxed), WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+        if let Some(thread) = self.thread.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            let _ = thread.join();
+        }
+        *HOOKED.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+/// What one key event means. Pure: the hook feeds it and the tests too.
+/// Returns the events for the dictation logic and whether the key may be swallowed (never a modifier).
+fn on_key(keys: &mut Keys, hotkey: Hotkey, vk: u16, down: bool) -> (Vec<InputEvent>, bool) {
+    let vk = VIRTUAL_KEY(vk);
+    let mut modifier = true;
+    match vk {
+        VK_LCONTROL => keys.left_ctrl = down,
+        VK_RCONTROL => keys.right_ctrl = down,
+        VK_LWIN => keys.left_win = down,
+        VK_RWIN => keys.right_win = down,
+        VK_LSHIFT | VK_RSHIFT | VK_SHIFT => keys.shift = down,
+        VK_LMENU | VK_RMENU | VK_MENU => keys.alt = down,
+        _ => modifier = false,
+    }
+    let ctrl = keys.left_ctrl || keys.right_ctrl;
+    let win = keys.left_win || keys.right_win;
+    let command = keys.shift;
+    if modifier {
+        let held = match hotkey {
+            Hotkey::RightControl => keys.right_ctrl,
+            _ => ctrl && win,
+        };
+        let mut events = Vec::new();
+        if held != keys.hotkey_down {
+            keys.hotkey_down = held;
+            events.push(InputEvent::Hotkey { down: held, command });
+        } else if matches!(vk, VK_LSHIFT | VK_RSHIFT | VK_SHIFT) {
+            events.push(InputEvent::Modifier { command });
+        }
+        return (events, false);
+    }
+    if !down {
+        return (Vec::new(), false);
+    }
+    let key = if vk == VK_SPACE {
+        Key::Space
+    } else if vk == VK_ESCAPE {
+        Key::Escape
+    } else if vk.0 == VK_V && keys.alt && keys.shift && !ctrl && !win {
+        Key::PasteLast
+    } else {
+        Key::Other
+    };
+    (vec![InputEvent::Key(key)], true)
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let message = wparam.0 as u32;
+        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        let up = message == WM_KEYUP || message == WM_SYSKEYUP;
+        if info.dwExtraInfo != MARKER && (down || up) {
+            let mut swallow = false;
+            let mut engaged = false;
+            if let Ok(mut guard) = HOOKED.try_lock() {
+                if let Some(hooked) = guard.as_mut() {
+                    let hotkey = current_hotkey();
+                    let (events, may_swallow) = on_key(&mut hooked.keys, hotkey, info.vkCode as u16, down);
+                    for event in events {
+                        if matches!(event, InputEvent::Hotkey { down: true, .. }) && hotkey == Hotkey::CtrlWin {
+                            engaged = true;
+                        }
+                        if (hooked.handler)(event) && may_swallow {
+                            swallow = true;
+                        }
+                    }
+                }
+            }
+            if engaged {
+                send_keys(&[(VK_MASK, true), (VK_MASK, false)]);
+            }
+            if swallow {
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+        let (x, y) = (info.pt.x as f64, info.pt.y as f64);
+        let event = match wparam.0 as u32 {
+            WM_LBUTTONDOWN => Some((InputEvent::MouseDown { x, y }, true)),
+            WM_LBUTTONUP => Some((InputEvent::MouseUp { x, y }, true)),
+            WM_MOUSEMOVE => Some((InputEvent::MouseMove { x, y }, false)),
+            _ => None,
+        };
+        if let Some((event, may_swallow)) = event {
+            let mut swallow = false;
+            if let Ok(mut guard) = HOOKED.try_lock() {
+                if let Some(hooked) = guard.as_mut() {
+                    swallow = (hooked.handler)(event) && may_swallow;
+                }
+            }
+            if swallow {
+                return LRESULT(1);
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// Sends key presses marked as ours.
+fn send_keys(keys: &[(u16, bool)]) {
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|(vk, down)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(*vk),
+                    wScan: 0,
+                    dwFlags: if *down { KEYBD_EVENT_FLAGS(0) } else { KEYEVENTF_KEYUP },
+                    time: 0,
+                    dwExtraInfo: MARKER,
+                },
+            },
+        })
+        .collect();
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+}
+
+fn is_down(vk: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000 != 0 }
+}
+
+/// A paste sent while the Windows, Alt or Shift key is still held becomes another shortcut (Win+Ctrl+V opens
+/// the sound output picker): wait for the keys to come up, for a while.
+fn wait_for_modifiers_released() {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline && [VK_LWIN, VK_RWIN, VK_MENU, VK_SHIFT].into_iter().any(is_down) {
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Clipboard and paste
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The clipboard is shared and may be held by another app for a moment: a few tries.
+fn with_clipboard<R>(work: impl FnOnce() -> R) -> Option<R> {
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(None) }.is_ok() {
+            let result = work();
+            unsafe {
+                let _ = CloseClipboard();
+            }
+            return Some(result);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
+fn read_clipboard_text() -> Option<String> {
+    with_clipboard(|| unsafe {
+        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+        let global = HGLOBAL(handle.0);
+        let pointer = GlobalLock(global) as *const u16;
+        if pointer.is_null() {
+            return None;
+        }
+        let max = GlobalSize(global) / 2;
+        let mut length = 0;
+        while length < max && *pointer.add(length) != 0 {
+            length += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+        let _ = GlobalUnlock(global);
+        Some(text)
+    })
+    .flatten()
+}
+
+fn set_global(format: u32, bytes: &[u8]) -> bool {
+    unsafe {
+        let Ok(global) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) else { return false };
+        let pointer = GlobalLock(global) as *mut u8;
+        if pointer.is_null() {
+            let _ = GlobalFree(Some(global));
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer, bytes.len());
+        let _ = GlobalUnlock(global);
+        // On success the system owns the memory.
+        if SetClipboardData(format, Some(HANDLE(global.0))).is_err() {
+            let _ = GlobalFree(Some(global));
+            return false;
+        }
+        true
+    }
+}
+
+/// `transient`: keep the text out of the clipboard history (Win+V) and of cloud sync.
+fn write_clipboard_text(text: &str, transient: bool) -> bool {
+    let utf16: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+    with_clipboard(|| unsafe {
+        let _ = EmptyClipboard();
+        let ok = set_global(CF_UNICODETEXT, &utf16);
+        if transient {
+            let zero = 0u32.to_le_bytes();
+            set_global(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
+            set_global(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
+            set_global(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
+        }
+        ok
+    })
+    .unwrap_or(false)
+}
+
+pub fn insert_text(text: &str, keep_clipboard: bool) {
+    wait_for_modifiers_released();
+    let saved = if keep_clipboard { read_clipboard_text() } else { None };
+    if !write_clipboard_text(text, true) {
+        log::error!("the clipboard could not be written: nothing inserted");
+        return;
+    }
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    send_keys(&[(VK_CONTROL.0, true), (VK_V, true), (VK_V, false), (VK_CONTROL.0, false)]);
+    if keep_clipboard {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            // Something else was copied in the meantime: leave it alone.
+            if unsafe { GetClipboardSequenceNumber() } == sequence {
+                match saved {
+                    Some(previous) => {
+                        write_clipboard_text(&previous, false);
+                    }
+                    None => {
+                        with_clipboard(|| unsafe {
+                            let _ = EmptyClipboard();
+                        });
+                    }
+                }
+            }
+        });
+    }
+}
+
+pub fn copy_to_clipboard(text: &str) {
+    write_clipboard_text(text, false);
+}
+
+pub fn selected_text_by_copy() -> Option<String> {
+    wait_for_modifiers_released();
+    let saved = read_clipboard_text();
+    let before = unsafe { GetClipboardSequenceNumber() };
+    send_keys(&[(VK_CONTROL.0, true), (VK_C, true), (VK_C, false), (VK_CONTROL.0, false)]);
+    std::thread::sleep(Duration::from_millis(200));
+    if unsafe { GetClipboardSequenceNumber() } == before {
+        return None;
+    }
+    let text = read_clipboard_text();
+    if let Some(previous) = saved {
+        write_clipboard_text(&previous, false);
+    }
+    text.filter(|t| !t.is_empty())
+}
+
+pub fn cursor_position() -> (f64, f64) {
+    let mut point = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut point);
+    }
+    (point.x as f64, point.y as f64)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Front app
+// ---------------------------------------------------------------------------------------------------------------
+
+pub fn front_app() -> FrontApp {
+    unsafe {
+        let window: HWND = GetForegroundWindow();
+        if window.0.is_null() {
+            return FrontApp::default();
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        let mut title = [0u16; 512];
+        let length = GetWindowTextW(window, &mut title).max(0) as usize;
+        let path = process_path(pid).unwrap_or_default();
+        let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+        FrontApp {
+            id: file.to_lowercase(),
+            name: display_name(file),
+            window_title: String::from_utf16_lossy(&title[..length]),
+            pid,
+        }
+    }
+}
+
+fn process_path(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = [0u16; 1024];
+        let mut size = buffer.len() as u32;
+        let result = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buffer.as_mut_ptr()), &mut size);
+        let _ = CloseHandle(process);
+        result.ok()?;
+        Some(String::from_utf16_lossy(&buffer[..size as usize]))
+    }
+}
+
+/// `WindowsTerminal.exe` reads better as "WindowsTerminal": the executable name without its extension.
+fn display_name(file: &str) -> String {
+    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// UI Automation: the field in front
+// ---------------------------------------------------------------------------------------------------------------
+
+thread_local! {
+    /// One automation client per thread that asks (COM objects stay on their thread).
+    static AUTOMATION: Option<IUIAutomation> = unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+    };
+}
+
+fn focused_element() -> Option<IUIAutomationElement> {
+    AUTOMATION.with(|automation| unsafe { automation.as_ref()?.GetFocusedElement().ok() })
+}
+
+fn text_pattern(element: &IUIAutomationElement) -> Option<IUIAutomationTextPattern> {
+    unsafe { element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok() }
+}
+
+fn first_selection(pattern: &IUIAutomationTextPattern) -> Option<IUIAutomationTextRange> {
+    unsafe {
+        let ranges = pattern.GetSelection().ok()?;
+        if ranges.Length().ok()? < 1 {
+            return None;
+        }
+        ranges.GetElement(0).ok()
+    }
+}
+
+pub fn focused_text() -> Option<String> {
+    let element = focused_element()?;
+    unsafe {
+        if let Some(pattern) = text_pattern(&element) {
+            if let Ok(range) = pattern.DocumentRange() {
+                // Capped: a whole document is not a field to learn from.
+                if let Ok(text) = range.GetText(20_000) {
+                    return Some(text.to_string());
+                }
+            }
+        }
+        let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        value.CurrentValue().ok().map(|text| text.to_string())
+    }
+}
+
+pub fn char_before_cursor() -> Option<char> {
+    let element = focused_element()?;
+    let pattern = text_pattern(&element)?;
+    let selection = first_selection(&pattern)?;
+    unsafe {
+        let before = selection.Clone().ok()?;
+        // Stretch the start one character back, then read up to the old start.
+        let moved = before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -1).ok()?;
+        if moved == 0 {
+            return None;
+        }
+        let selected = selection.GetText(-1).ok()?.to_string();
+        let text = before.GetText(-1).ok()?.to_string();
+        text.strip_suffix(selected.as_str()).unwrap_or(&text).chars().last()
+    }
+}
+
+pub fn selected_text() -> Option<String> {
+    let element = focused_element()?;
+    let pattern = text_pattern(&element)?;
+    match first_selection(&pattern) {
+        Some(range) => unsafe { range.GetText(-1).ok().map(|text| text.to_string()) },
+        None => Some(String::new()),
+    }
+}
+
+pub fn set_accessibility_tree(_pid: u32, _on: bool) {
+    // Chromium switches its accessibility tree on by itself when a UI Automation client asks.
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Permissions
+// ---------------------------------------------------------------------------------------------------------------
+
+pub fn permission(_kind: PermissionKind) -> Permission {
+    // Windows has no per-app prompt for desktop apps; a microphone blocked in the privacy settings shows
+    // up as a recording error.
+    Permission::Granted
+}
+
+pub fn request_permission(kind: PermissionKind) {
+    open_permission_settings(kind);
+}
+
+pub fn open_permission_settings(kind: PermissionKind) {
+    if kind == PermissionKind::Microphone {
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", "ms-settings:privacy-microphone"]).spawn();
+    }
+}
+
+pub fn fn_key_does_nothing() -> Option<bool> {
+    None
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// System volume
+// ---------------------------------------------------------------------------------------------------------------
+
+static DUCKED: Mutex<Option<f32>> = Mutex::new(None);
+
+fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+        device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+    }
+}
+
+pub fn duck_volume() {
+    let mut ducked = DUCKED.lock().unwrap_or_else(|p| p.into_inner());
+    if ducked.is_some() {
+        return;
+    }
+    let Some(endpoint) = endpoint_volume() else { return };
+    unsafe {
+        let Ok(volume) = endpoint.GetMasterVolumeLevelScalar() else { return };
+        if volume <= 0.02 {
+            return;
+        }
+        *ducked = Some(volume);
+        let _ = endpoint.SetMasterVolumeLevelScalar(volume * 0.25, std::ptr::null());
+    }
+}
+
+pub fn restore_volume() {
+    let Some(volume) = DUCKED.lock().unwrap_or_else(|p| p.into_inner()).take() else { return };
+    if let Some(endpoint) = endpoint_volume() {
+        unsafe {
+            let _ = endpoint.SetMasterVolumeLevelScalar(volume, std::ptr::null());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(keys: &mut Keys, hotkey: Hotkey, vk: VIRTUAL_KEY, down: bool) -> (Vec<InputEvent>, bool) {
+        on_key(keys, hotkey, vk.0, down)
+    }
+
+    #[test]
+    fn ctrl_win_is_held_only_when_both_are_down() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0,
+            vec![InputEvent::Hotkey { down: true, command: false }]
+        );
+        // Key repeat of a held modifier changes nothing.
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, false).0,
+            vec![InputEvent::Hotkey { down: false, command: false }]
+        );
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, false).0, vec![]);
+    }
+
+    #[test]
+    fn shift_switches_to_command_mode() {
+        let mut keys = Keys::default();
+        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
+        press(&mut keys, Hotkey::CtrlWin, VK_RCONTROL, true);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_RWIN, true).0,
+            vec![InputEvent::Hotkey { down: true, command: true }]
+        );
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, false).0, vec![InputEvent::Modifier { command: false }]);
+    }
+
+    #[test]
+    fn right_control_alone() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::RightControl, VK_LCONTROL, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, true).0,
+            vec![InputEvent::Hotkey { down: true, command: false }]
+        );
+        assert_eq!(
+            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, false).0,
+            vec![InputEvent::Hotkey { down: false, command: false }]
+        );
+    }
+
+    #[test]
+    fn ordinary_keys() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, true), (vec![InputEvent::Key(Key::Space)], true));
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_ESCAPE, true), (vec![InputEvent::Key(Key::Escape)], true));
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::Other)]);
+        // Releasing an ordinary key is not an event.
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, false), (vec![], false));
+        // Alt+Shift+V: paste the last dictation again.
+        press(&mut keys, Hotkey::CtrlWin, VK_LMENU, true);
+        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::PasteLast)]);
+    }
+
+    #[test]
+    fn executable_names() {
+        assert_eq!(display_name("code.exe"), "Code");
+        assert_eq!(display_name("WindowsTerminal.exe"), "WindowsTerminal");
+        assert_eq!(display_name(""), "");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// System facts
+// ---------------------------------------------------------------------------------------------------------------
+
+pub fn system_locale() -> String {
+    let mut buffer = [0u16; 85]; // LOCALE_NAME_MAX_LENGTH
+    let length = unsafe { windows::Win32::Globalization::GetUserDefaultLocaleName(&mut buffer) };
+    if length > 1 {
+        String::from_utf16_lossy(&buffer[..length as usize - 1])
+    } else {
+        "en-US".into()
+    }
+}
+
+pub fn os_version() -> String {
+    // `ver` prints "Microsoft Windows [Version 10.0.26100.2314]"; Windows 11 starts at build 22000.
+    let output = std::process::Command::new("cmd").args(["/C", "ver"]).output().ok();
+    let text = output.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let build = text.rsplit('.').nth(1).and_then(|b| b.parse::<u32>().ok());
+    match build {
+        Some(build) if build >= 22_000 => format!("Windows 11 ({build})"),
+        Some(build) => format!("Windows 10 ({build})"),
+        None => "Windows".into(),
+    }
+}
+
+pub fn spelling_known(word: &str, languages: &[&str]) -> Option<bool> {
+    use windows::core::HSTRING;
+    use windows::Win32::Globalization::{ISpellCheckerFactory, SpellCheckerFactory};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: ISpellCheckerFactory = CoCreateInstance(&SpellCheckerFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let text = HSTRING::from(word);
+        let mut asked = false;
+        for language in languages {
+            // The checker wants a full tag; the two languages Plume asks about map to their main variant.
+            let tag = HSTRING::from(match *language {
+                "fr" => "fr-FR",
+                "en" => "en-US",
+                other => other,
+            });
+            if !factory.IsSupported(&tag).map(|b| b.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            let Ok(checker) = factory.CreateSpellChecker(&tag) else { continue };
+            let Ok(errors) = checker.Check(&text) else { continue };
+            asked = true;
+            // S_FALSE (no next error) comes back as Ok(None)-like: an Err or an empty slot both mean "no error".
+            let mut next = None;
+            let status = errors.Next(&mut next);
+            if status.0 != 0 || next.is_none() {
+                return Some(true);
+            }
+        }
+        asked.then_some(false)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Apps of this machine
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Windows has no cheap way to say whether an executable name is installed: every rule is shown as present.
+pub fn app_info(id: &str) -> Option<AppInfo> {
+    Some(AppInfo { id: id.to_string(), name: display_name(id), icon: None })
+}
+
+unsafe extern "system" fn collect_window(window: HWND, lparam: LPARAM) -> windows::core::BOOL {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, IsWindowVisible};
+    let apps = &mut *(lparam.0 as *mut Vec<AppInfo>);
+    if IsWindowVisible(window).as_bool() && GetWindowTextLengthW(window) > 0 {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(window, Some(&mut pid));
+        if let Some(path) = process_path(pid) {
+            let file = path.rsplit(['\\', '/']).next().unwrap_or_default();
+            let id = file.to_lowercase();
+            if !id.is_empty() && !apps.iter().any(|a| a.id == id) {
+                apps.push(AppInfo { name: display_name(file), id, icon: None });
+            }
+        }
+    }
+    true.into()
+}
+
+/// The apps that have a visible window with a title.
+pub fn running_apps() -> Vec<AppInfo> {
+    let mut apps: Vec<AppInfo> = Vec::new();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(Some(collect_window), LPARAM(&mut apps as *mut _ as isize));
+    }
+    apps
+}

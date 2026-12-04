@@ -1,0 +1,893 @@
+/* ─── Shared page pieces ──────────────────────────────────────────────────────────────────────────────────── */
+
+.heading {
+  font-size: var(--size-reading);
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text);
+}
+.secondary-text {
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  color: var(--muted);
+}
+.label-muted {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--muted);
+}
+.label-strong {
+  font-size: var(--size-label);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text);
+}
+.small-faint {
+  font-size: var(--size-small);
+  line-height: 13px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.meta {
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  color: var(--faint);
+}
+.reading {
+  font-size: var(--size-reading);
+  line-height: 24px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.problem {
+  font-size: var(--size-secondary);
+  line-height: 16px;
+  color: var(--negative);
+}
+.row-pad {
+  padding: 12px 0;
+}
+.row-link {
+  padding: 10px 0;
+}
+.inline-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.clamp-2,
+.clamp-3 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.clamp-2 {
+  -webkit-line-clamp: 2;
+}
+.clamp-3 {
+  -webkit-line-clamp: 3;
+}
+
+/* A section, notebook style: title, rule, lines separated by soft rules. No card. */
+.ruled-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 9px;
+}
+.ruled-head > .heading {
+  flex: 1;
+}
+.ruled-title {
+  padding-bottom: 9px;
+}
+.ruled-accessory {
+  display: flex;
+  align-items: baseline;
+  margin-left: auto;
+}
+.rule {
+  height: 1px;
+  background: var(--line);
+  flex-shrink: 0;
+}
+.rule-soft {
+  background: color-mix(in srgb, var(--line) 70%, transparent);
+}
+.ruled-footer {
+  padding-top: 10px;
+  font-size: var(--size-secondary);
+  line-height: 16px;
+  color: var(--muted);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  padding: 10px 0;
+}
+.setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.setting-title {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+}
+.setting-detail {
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  color: var(--muted);
+}
+.setting-control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  max-width: 62%;
+  margin-left: 8px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 0;
+}
+.step-mark {
+  color: var(--faint);
+  display: grid;
+}
+.step-mark.is-done {
+  color: var(--positive);
+}
+.step-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.step-title {
+  font-size: var(--size-label);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 420px;
+  padding: 40px 0 24px;
+}
+.empty-glyph {
+  margin-bottom: 10px;
+  color: color-mix(in srgb, var(--faint) 55%, transparent);
+}
+.empty-text,
+.ruled-footer,
+.setting-detail {
+  text-wrap: pretty;
+}
+.empty-text {
+  font-size: var(--size-label);
+  line-height: 19px;
+  color: var(--muted);
+}
+.empty .btn {
+  margin-top: 4px;
+}
+
+/* Hover reveals (remove buttons): visible on hover or when the keyboard reaches them. */
+.reveal {
+  opacity: 0;
+}
+:is(.dict-row, .snippet-row, .app-row):hover .reveal,
+.reveal:focus-visible,
+.reveal:focus-within {
+  opacity: 1;
+}
+
+/* ─── Home ────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.headline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 40px;
+}
+.display {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 50px;
+  font-weight: 400;
+  line-height: 76px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.display-dot {
+  font-style: normal;
+  color: var(--faint);
+}
+.display-dot.is-on {
+  color: var(--dot);
+}
+.headline-sub {
+  font-size: var(--size-reading);
+  line-height: 20px;
+  color: var(--muted);
+}
+.headline-sub .keycap {
+  margin: 0 1px;
+  vertical-align: 1px;
+}
+
+/* Four figures read at a glance: tiles barely darker than the page, four across or two by two. */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.scroll-column {
+  container-type: inline-size;
+}
+@container (min-width: 590px) {
+  .figures {
+    grid-template-columns: repeat(4, minmax(140px, 1fr));
+  }
+  /* Four across, a tile is 152 px wide: a six-digit figure and its unit only fit slightly tighter. */
+  .figure {
+    padding-inline: 12px;
+  }
+  .figure-number {
+    font-size: 24px;
+    letter-spacing: -0.6px;
+  }
+  .figure-unit {
+    font-size: var(--size-secondary);
+  }
+}
+.figure {
+  display: flex;
+  flex-direction: column;
+  padding: 13px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  min-width: 0;
+}
+.figure-label {
+  font-size: var(--size-secondary);
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.figure-value {
+  display: flex;
+  flex-wrap: wrap; /* a figure too long for its tile sends its unit to the next line instead of clipping it */
+  align-items: baseline;
+  column-gap: 3px;
+  margin-top: 8px;
+  white-space: nowrap;
+}
+.figure-number {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 31px;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.figure-unit {
+  font-size: var(--size-label);
+  color: var(--muted);
+}
+.figure-detail {
+  margin-top: 2px;
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-list {
+  padding-top: 2px;
+}
+
+.gesture {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 40px;
+  padding: 9px 0;
+}
+.gesture-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 168px;
+  flex-shrink: 0;
+  align-self: center;
+}
+.gesture-hint {
+  padding-left: 2px;
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+.gesture-spoken {
+  font-size: var(--size-label);
+  font-weight: 500;
+  color: var(--text);
+}
+.gesture-effect {
+  font-size: var(--size-label);
+  line-height: 18px;
+  color: var(--muted);
+  align-self: center;
+}
+
+/* ─── History ─────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.history-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.history-scroll {
+  padding-bottom: 24px;
+}
+.day {
+  padding-bottom: 24px;
+}
+/* The day title stays at the top while its dictations scroll. */
+.day-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--background);
+  padding-bottom: 2px;
+}
+.day-head-row {
+  align-items: baseline;
+  padding-top: 10px;
+}
+
+/* A dictation: the veil overflows by 10 points on each side, the text stays on the column. */
+.hrow {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0 -10px;
+  padding: 10px;
+  border-radius: var(--radius);
+  content-visibility: auto;
+  contain-intrinsic-size: auto 92px;
+}
+@media (hover: hover) {
+  .hrow:hover {
+    background: var(--hover);
+  }
+}
+.hrow.is-hover,
+.hrow.is-expanded {
+  background: var(--hover);
+}
+.hrow-main {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+.hrow-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+.hrow-text {
+  max-width: 540px;
+  font-size: var(--size-reading);
+  line-height: 24px;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hrow-text.is-full {
+  display: block;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.hrow.is-cancelled .hrow-text {
+  color: var(--muted);
+}
+.hrow-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.hrow-meta .meta {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.hrow-note {
+  font-size: var(--size-secondary);
+  line-height: 15px;
+  color: var(--accent);
+}
+.hrow-warning {
+  font-size: var(--size-secondary);
+  line-height: 16px;
+  color: var(--negative);
+}
+.hrow-quick {
+  display: flex;
+  gap: 6px;
+  padding-top: 2px;
+}
+.hrow-copy {
+  opacity: 0;
+  pointer-events: none;
+}
+.hrow:not(.is-expanded):not(.is-cancelled):is(:hover, .is-hover, :focus-within) .hrow-copy {
+  opacity: 1;
+  pointer-events: auto;
+}
+.hrow-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hrow-editor-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hrow-expand {
+  position: absolute;
+}
+
+/* ─── Dictionary ──────────────────────────────────────────────────────────────────────────────────────────── */
+
+.dict-adder {
+  padding-bottom: 16px;
+  flex-shrink: 0;
+}
+.adder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.adder-arrow {
+  color: var(--faint);
+}
+.dict-adder .problem {
+  margin-top: 8px;
+}
+.dict-list {
+  padding-top: 0;
+}
+.word-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  column-gap: 28px;
+}
+.dict-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 37px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 4px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.word {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dict-row .btn {
+  margin-left: auto;
+}
+
+.fix {
+  font-size: var(--size-label);
+  line-height: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.fix-from {
+  color: var(--muted);
+}
+.fix-arrow {
+  color: var(--faint);
+  white-space: pre;
+}
+.fix-to {
+  color: var(--text);
+}
+.fix-to.is-strong {
+  font-weight: 500;
+}
+
+/* ─── Snippets ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.snippet-new {
+  padding: 14px 0;
+}
+.snippets-empty {
+  margin-top: -24px;
+}
+.snippet-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.snippet-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 14px;
+  row-gap: 8px;
+  align-items: baseline;
+}
+.snippet-label {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--muted);
+}
+.snippet-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.snippet-editing {
+  margin: 0 -10px;
+  padding: 12px 10px;
+  border-radius: var(--radius);
+  background: var(--hover);
+}
+.snippet-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  padding: 10px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.snippet-line {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex: 1;
+  min-width: 0;
+}
+.snippet-trigger {
+  width: 184px;
+  flex-shrink: 0;
+  font-size: var(--size-label);
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.snippet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.snippet-text {
+  font-size: var(--size-label);
+  line-height: 18px;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.snippet-actions {
+  display: flex;
+  gap: 2px;
+  align-self: center;
+}
+
+/* ─── AI and tone ─────────────────────────────────────────────────────────────────────────────────────────── */
+
+.tones {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.tone-examples {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tone-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+.tone-example {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.tone-text {
+  font-size: var(--size-label);
+  font-style: italic;
+  line-height: 18px;
+  color: var(--text);
+}
+.tone-example .secondary-text {
+  padding-top: 2px;
+}
+.status-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--size-secondary);
+  color: var(--muted);
+}
+.status-value.is-ok .icon {
+  color: var(--positive);
+}
+.status-value.is-bad .icon {
+  color: var(--negative);
+}
+.app-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 0;
+}
+.app-icon {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.app-icon.is-missing {
+  color: var(--faint);
+  padding: 1px;
+}
+.app-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.app-title {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.trial {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 0;
+}
+.trial .field-multi {
+  padding: 7px 9px;
+}
+.trial-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.trial-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 0;
+}
+
+/* ─── Learning ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.suggestion {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 40px;
+  padding: 8px 0;
+}
+.suggestion-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.suggestion-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.example {
+  font-size: var(--size-secondary);
+  font-style: italic;
+  line-height: 15px;
+  color: var(--faint);
+}
+
+/* ─── Settings ────────────────────────────────────────────────────────────────────────────────────────────── */
+
+.model-setting {
+  flex-wrap: wrap;
+}
+.model-now {
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+.model-control {
+  display: flex;
+  gap: 8px;
+}
+
+/* ─── Diagnostics ─────────────────────────────────────────────────────────────────────────────────────────── */
+
+.fact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 8px 0;
+}
+.fact-label {
+  flex: 1;
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+}
+.fact-value {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--muted);
+  text-align: right;
+}
+.fact-value.is-alert {
+  color: var(--negative);
+}
+.health {
+  display: grid;
+}
+.health.is-ok {
+  color: var(--positive);
+}
+.health.is-bad {
+  color: var(--negative);
+}
+
+.timings-wrap {
+  overflow-x: auto;
+  padding: 4px 0;
+}
+.timings {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--size-label);
+}
+.timings th,
+.timings td {
+  height: 32px;
+  padding: 0;
+  font-weight: 400;
+  text-align: right;
+  white-space: nowrap;
+}
+.timings thead th {
+  height: 28px;
+  font-size: var(--size-secondary);
+  font-weight: 500;
+  color: var(--muted);
+}
+.timings th:first-child {
+  text-align: left;
+}
+.timings td {
+  padding-left: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.timings td.total {
+  color: var(--text);
+  width: 1%;
+}
+.timings tbody tr + tr > * {
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+/* The wait as a bar: transcription in ink, AI in a lighter ink. No colour: it is a measure, not a status. */
+.timing-bar {
+  display: inline-flex;
+  width: 96px;
+  height: 4px;
+  margin-right: 10px;
+  vertical-align: middle;
+  border-radius: 2px;
+  background: rgb(var(--text-rgb) / 0.06);
+  overflow: hidden;
+}
+.timing-tr {
+  background: rgb(var(--text-rgb) / 0.55);
+}
+.timing-ai {
+  background: rgb(var(--text-rgb) / 0.25);
+}
+
+.log-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 0;
+}
+.log-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.log-msg {
+  font-size: var(--size-label);
+  line-height: 16px;
+  color: var(--text);
+}
+.log-at {
+  font-family: var(--font-mono);
+  font-size: var(--size-small);
+  line-height: 14px;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

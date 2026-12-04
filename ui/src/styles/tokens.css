@@ -1,0 +1,135 @@
+/*
+ * Plume's identity in the interface: paper, ink, saffron. Ported from Brand.swift.
+ *
+ * Rules, so the interface stays Plume's and not a template:
+ * - system glass for what moves you around (the sidebar), a notebook page for what you read: no card around a list,
+ *   one rule under a section title, empty space between two dictations;
+ * - surfaces are paper and ink, almost neutral. No purple, no gradient;
+ * - saffron is the dot of the logo: it says "alive" (ready, listening, done). It never colours a button or a title;
+ * - Bodoni italic is the signature: the wordmark and the home headline. Everything else uses the system font;
+ * - five text sizes (22, 15, 13, 12, 11): hierarchy comes from weight and grey.
+ */
+
+@font-face {
+  font-family: 'Bodoni Moda';
+  src: url('../assets/fonts/BodoniModa-Italic.ttf') format('truetype-variations');
+  font-style: italic;
+  font-weight: 400 900;
+  font-display: block;
+}
+@font-face {
+  font-family: 'Bodoni Moda';
+  src: url('../assets/fonts/BodoniModa.ttf') format('truetype-variations');
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: block;
+}
+
+:root {
+  /* Fixed brand colours */
+  --ivory: #f4eee6;
+  --saffron: #f2b45a;
+  /* Ink of brand objects laid on any background: the pill, the toast. */
+  --night: #161517;
+
+  /* Surfaces: the page, then what barely stands out (a field, a trial zone), then what sits on top. */
+  --background: #fefdfb;
+  --surface: #f6f4f0;
+  --raised: #ffffff;
+  --line: #e9e5de;
+  /* The sidebar without system glass (Windows, older macOS): measured on the native glass panel. */
+  --sidebar: #f7f6f5;
+
+  /* Text: three roles on one ramp */
+  --text: #1c1b1e;
+  --muted: #5e5b60;
+  --faint: #767378;
+
+  /* Veils laid on the page: hover (barely visible, like Linear), then selected or expanded row. */
+  --text-rgb: 28 27 30;
+  --hover: rgb(var(--text-rgb) / 0.04);
+  --selected: rgb(var(--text-rgb) / 0.08);
+
+  /* Saffron readable as text: darkened on light (pure saffron on paper has a 1.6 contrast). */
+  --accent: #96590f;
+  /* The saffron dot, as a solid shape (always paired with text). */
+  --dot: #e0962a;
+  --positive: #2f7d55;
+  --negative: #b03a3a;
+  --negative-rgb: 176 58 58;
+  --accent-rgb: 150 89 15;
+
+  /* Native controls, measured on the Swift app (segmented track, pop-up button, switch). */
+  --control: #ebeae8;
+  --control-selected: #cecdcb;
+  --switch-off: #d7d6d4;
+
+  /* Measures: 4-point grid */
+  --page-margin: 32px;
+  --column: 640px;
+  --radius-small: 7px;
+  --radius: 10px;
+  --sidebar-width: 216px;
+
+  /* Type: five sizes */
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+  --font-display: 'Bodoni Moda', 'Iowan Old Style', Georgia, serif;
+  --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Consolas, monospace;
+  --size-title: 22px;
+  --size-reading: 15px;
+  --size-label: 13px;
+  --size-secondary: 12px;
+  --size-small: 11px;
+
+  /* Motion (Linear's measures): hover is immediate, press is seen. */
+  --press: 120ms;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --background: #1c1b1d;
+    --surface: #252426;
+    --raised: #2f2e30;
+    --line: #333234;
+    --sidebar: #292829;
+    --text: #f2efea;
+    --muted: #a9a6aa;
+    --faint: #8a878b;
+    --text-rgb: 242 239 234;
+    --accent: #f2b45a;
+    --dot: #f2b45a;
+    --positive: #7fd1a0;
+    --negative: #f0908a;
+    --negative-rgb: 240 144 138;
+    --accent-rgb: 242 180 90;
+    --control: #2d2d2e;
+    --control-selected: #484848;
+    --switch-off: #3b3a3c;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme='dark'] {
+  --background: #1c1b1d;
+  --surface: #252426;
+  --raised: #2f2e30;
+  --line: #333234;
+  --sidebar: #292829;
+  --text: #f2efea;
+  --muted: #a9a6aa;
+  --faint: #8a878b;
+  --text-rgb: 242 239 234;
+  --accent: #f2b45a;
+  --dot: #f2b45a;
+  --positive: #7fd1a0;
+  --negative: #f0908a;
+  --negative-rgb: 240 144 138;
+  --accent-rgb: 242 180 90;
+  --control: #2d2d2e;
+  --control-selected: #484848;
+  --switch-off: #3b3a3c;
+  color-scheme: dark;
+}

@@ -1,0 +1,107 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.name }})
+    # While the repository is private, macOS minutes are billed ten times: the Mac jobs then only run when
+    # started by hand. Once public, everything runs on every push.
+    if: matrix.os != 'macos-latest' || github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest }
+          - { name: Windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Interface — install, test, build
+        working-directory: ui
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Rust — lint
+        run: cargo clippy --workspace --all-targets --release -- -D warnings
+
+      - name: Rust — tests
+        run: cargo test --workspace --release
+
+      - name: Speech sample and a small model
+        shell: bash
+        run: |
+          mkdir -p ci-models
+          curl -sSL -o ci-models/jfk.wav https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav
+          curl -sSL -o ci-models/ggml-base-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
+          curl -sSL -o ci-models/ggml-silero-v5.1.2.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+          ls -l ci-models
+
+      - name: Transcribe real speech on this system
+        shell: bash
+        run: |
+          text=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en)
+          echo "heard: $text"
+          echo "$text" | grep -qi "ask not what your country can do for you"
+
+      - name: Windows — keyboard, clipboard and UI Automation against a real desktop
+        if: runner.os == 'Windows'
+        run: cargo run --release -p plume-platform --example winprobe
+
+  bundle:
+    name: Installer (${{ matrix.name }})
+    needs: test
+    if: matrix.os != 'macos-latest' || github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, artifact: "target/release/bundle/dmg/*.dmg" }
+          - { name: Windows, os: windows-latest, artifact: "target/release/bundle/nsis/*.exe" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm --prefix ui ci
+      - name: Build the installer
+        run: npx tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plume-${{ matrix.name }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error

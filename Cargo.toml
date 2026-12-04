@@ -1,0 +1,25 @@
+[workspace]
+resolver = "2"
+members = ["crates/plume-core", "crates/plume-engine", "crates/plume-platform", "src-tauri"]
+default-members = ["crates/plume-core", "crates/plume-engine", "crates/plume-platform", "src-tauri"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/solalgaujard/plume"
+rust-version = "1.85"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+# whisper.cpp is unusable in a debug build: always optimise dependencies.
+[profile.dev.package."*"]
+opt-level = 3

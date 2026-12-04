@@ -12,7 +12,43 @@ use crate::state::{lock, Plume};
 
 /// Above this wait for a short dictation, even with the fitted window, `auto` moves to the next lighter model.
 const TOO_SLOW_SECONDS: f64 = 2.5;
+/// `auto` moves up to the large model when it is expected to answer within this.
+const FAST_ENOUGH_SECONDS: f64 = 2.0;
 const MACHINE_FILE: &str = "machine.json";
+
+/// What `auto` does after the speed test of the model it just loaded.
+#[derive(Debug, PartialEq)]
+pub enum AutoMove {
+    Keep,
+    /// Too slow on this machine: use this lighter model, and never try the heavier one again by itself.
+    Lighter(Model),
+    /// This machine can afford the large model.
+    Larger(Model),
+}
+
+/// Decides from the measured speed. `seconds`: time for a six-second dictation; `fitted`: measured with the
+/// fitted window; `settled`: `auto` already stepped down on this machine.
+///
+/// The large model is twice as accurate as the medium one (4 % of word errors against 8 to 10 %), so a
+/// machine that starts on the medium model (a PC without a GPU build) is moved up when its processor is
+/// strong enough. Measured on four threads: the large model with the fitted window takes 3.4 times the medium
+/// one with the fitted window, and 1.4 times the medium one with the full window.
+pub fn auto_move(model: Model, seconds: f64, fitted: bool, settled: bool) -> AutoMove {
+    if seconds > TOO_SLOW_SECONDS {
+        return match model {
+            Model::LargeTurbo => AutoMove::Lighter(Model::Small),
+            Model::Small => AutoMove::Lighter(Model::Base),
+            Model::Base => AutoMove::Keep,
+        };
+    }
+    if model == Model::Small && !settled {
+        let large_estimate = seconds * if fitted { 3.4 } else { 1.4 };
+        if large_estimate <= FAST_ENOUGH_SECONDS {
+            return AutoMove::Larger(Model::LargeTurbo);
+        }
+    }
+    AutoMove::Keep
+}
 
 /// The model `auto` starts from on this machine. With a GPU (Metal on Mac, Vulkan or CUDA builds on Windows)
 /// the large model answers in well under a second. On a processor alone it takes two seconds on the fastest
@@ -32,6 +68,7 @@ pub fn read_machine(plume: &Plume) {
     if let Some(model) = value["autoModel"].as_str().and_then(Model::from_key) {
         *lock(&plume.auto_model) = model;
     }
+    plume.auto_settled.store(value["autoSettled"].as_bool().unwrap_or(false), std::sync::atomic::Ordering::Relaxed);
     if let Some(speeds) = value["speeds"].as_object() {
         let mut known = lock(&plume.speeds);
         for model in Model::ALL {
@@ -43,7 +80,11 @@ pub fn read_machine(plume: &Plume) {
 }
 
 fn write_machine(plume: &Plume) {
-    let value = serde_json::json!({ "autoModel": lock(&plume.auto_model).key(), "speeds": *lock(&plume.speeds) });
+    let value = serde_json::json!({
+        "autoModel": lock(&plume.auto_model).key(),
+        "autoSettled": plume.auto_settled.load(std::sync::atomic::Ordering::Relaxed),
+        "speeds": *lock(&plume.speeds),
+    });
     let _ = fs::write(plume.paths.data.join(MACHINE_FILE), serde_json::to_string_pretty(&value).unwrap_or_default());
 }
 
@@ -62,18 +103,27 @@ pub fn prepare(plume: Arc<Plume>) {
     std::thread::spawn(move || loop {
         let model = plume.wanted_model();
         match load(&plume, model) {
-            Ok(seconds) => {
+            Ok(test) => {
                 let auto = plume.settings().transcription_model == plume_core::settings::TranscriptionModel::Auto;
-                let lighter = match model {
-                    Model::LargeTurbo => Some(Model::Small),
-                    Model::Small => Some(Model::Base),
-                    Model::Base => None,
-                };
-                if let (true, true, Some(lighter)) = (auto, seconds > TOO_SLOW_SECONDS, lighter) {
-                    log::warn!("{} takes {seconds:.1}s for a short dictation on this machine: moving to {}", model.key(), lighter.key());
-                    *lock(&plume.auto_model) = lighter;
-                    write_machine(&plume);
-                    continue;
+                let settled = plume.auto_settled.load(std::sync::atomic::Ordering::Relaxed);
+                let decision = if auto { auto_move(model, test.seconds, test.fitted, settled) } else { AutoMove::Keep };
+                match decision {
+                    AutoMove::Lighter(lighter) => {
+                        log::warn!("{} takes {:.1}s for a short dictation on this machine: moving to {}", model.key(), test.seconds, lighter.key());
+                        plume.auto_settled.store(true, std::sync::atomic::Ordering::Relaxed);
+                        *lock(&plume.auto_model) = lighter;
+                        write_machine(&plume);
+                        continue;
+                    }
+                    AutoMove::Larger(larger) => {
+                        log::info!("{} takes {:.2}s for a short dictation: this machine can run {}", model.key(), test.seconds, larger.key());
+                        // Dictation already works with the model in memory while the larger one downloads.
+                        set_state(&plume, WhisperState::Ready);
+                        *lock(&plume.auto_model) = larger;
+                        write_machine(&plume);
+                        continue;
+                    }
+                    AutoMove::Keep => {}
                 }
                 set_state(&plume, WhisperState::Ready);
                 plume.emit_system();
@@ -88,8 +138,8 @@ pub fn prepare(plume: Arc<Plume>) {
     });
 }
 
-/// Returns the seconds this machine takes for a short dictation with this model.
-fn load(plume: &Arc<Plume>, model: Model) -> Result<f64, String> {
+/// Returns how long this machine takes for a short dictation with this model.
+fn load(plume: &Arc<Plume>, model: Model) -> Result<plume_engine::transcriber::SpeedTest, String> {
     set_state(plume, WhisperState::Loading);
     let files = [model.file(), VAD];
     // A model already on this machine (Plume 1) is taken instead of being downloaded again.
@@ -115,7 +165,7 @@ fn load(plume: &Arc<Plume>, model: Model) -> Result<f64, String> {
     // Six seconds of audio were transcribed in `test.seconds`.
     lock(&plume.speeds).insert(model.key(), 6.0 / test.seconds.max(0.001));
     write_machine(plume);
-    Ok(test.seconds)
+    Ok(test)
 }
 
 /// Downloads a model without loading it (the Settings page offers each model).
@@ -177,6 +227,25 @@ mod tests {
         fs::write(data.join("settings.json"), b"{\"hotkey\":\"rightOption\"}").unwrap();
         assert!(!import_legacy(&data, Some(&legacy)));
         assert_eq!(fs::read(data.join("settings.json")).unwrap(), b"{\"hotkey\":\"rightOption\"}");
+    }
+
+    #[test]
+    fn auto_steps_down_when_a_model_is_too_slow_and_stays_there() {
+        assert_eq!(auto_move(Model::LargeTurbo, 3.1, true, false), AutoMove::Lighter(Model::Small));
+        assert_eq!(auto_move(Model::Small, 2.6, true, true), AutoMove::Lighter(Model::Base));
+        assert_eq!(auto_move(Model::Base, 9.0, true, true), AutoMove::Keep);
+        // A machine that stepped down from the large model is not sent back up to it.
+        assert_eq!(auto_move(Model::Small, 0.3, false, true), AutoMove::Keep);
+    }
+
+    #[test]
+    fn auto_steps_up_on_a_strong_processor() {
+        // Medium in 0.9 s with the full window: the large one is expected around 1.3 s.
+        assert_eq!(auto_move(Model::Small, 0.9, false, false), AutoMove::Larger(Model::LargeTurbo));
+        // Medium in 1.2 s with the fitted window: the large one would take about 4 s.
+        assert_eq!(auto_move(Model::Small, 1.2, true, false), AutoMove::Keep);
+        // A fast large model stays.
+        assert_eq!(auto_move(Model::LargeTurbo, 0.5, false, false), AutoMove::Keep);
     }
 
     #[test]

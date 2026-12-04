@@ -55,6 +55,8 @@ pub struct Plume {
     /// The model in memory, and the model `auto` settled on for this machine.
     pub loaded_model: Mutex<Option<Model>>,
     pub auto_model: Mutex<Model>,
+    /// `auto` already stepped down to a lighter model on this machine: it does not step up again by itself.
+    pub auto_settled: AtomicBool,
     /// Seconds of audio transcribed per second, measured on this machine, per model.
     pub speeds: Mutex<HashMap<&'static str, f64>>,
     pub models: ModelStore,

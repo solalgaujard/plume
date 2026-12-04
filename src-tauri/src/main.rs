@@ -123,6 +123,7 @@ fn build_state(app: &AppHandle) -> Arc<Plume> {
         transcription: Mutex::new(WhisperState::Loading),
         loaded_model: Mutex::new(None),
         auto_model: Mutex::new(setup::default_auto_model()),
+        auto_settled: AtomicBool::new(false),
         speeds: Mutex::new(HashMap::new()),
         models: ModelStore::new(paths.data.join("models")),
         recordings,

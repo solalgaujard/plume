@@ -14,18 +14,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # While the repository is private, macOS minutes are billed ten times: the Mac jobs then only run when the
+  # workflow is started by hand. Once public, both systems run on every push.
+  plan:
+    name: Which systems
+    runs-on: ubuntu-latest
+    outputs:
+      systems: ${{ steps.pick.outputs.systems }}
+    steps:
+      - id: pick
+        shell: bash
+        run: |
+          windows='{"name":"Windows","os":"windows-latest","installer":"target/release/bundle/nsis/*.exe"}'
+          mac='{"name":"macOS","os":"macos-latest","installer":"target/release/bundle/dmg/*.dmg"}'
+          if [ "${{ github.event.repository.private }}" = "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
+            echo "systems=[$windows]" >> "$GITHUB_OUTPUT"
+          else
+            echo "systems=[$windows,$mac]" >> "$GITHUB_OUTPUT"
+          fi
+
   test:
     name: Test (${{ matrix.name }})
-    # While the repository is private, macOS minutes are billed ten times: the Mac jobs then only run when
-    # started by hand. Once public, everything runs on every push.
-    if: matrix.os != 'macos-latest' || github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    needs: plan
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macOS, os: macos-latest }
-          - { name: Windows, os: windows-latest }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -83,15 +98,12 @@ jobs:
 
   bundle:
     name: Installer (${{ matrix.name }})
-    needs: test
-    if: matrix.os != 'macos-latest' || github.event.repository.private == false || github.event_name == 'workflow_dispatch'
+    needs: [plan, test]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: macOS, os: macos-latest, artifact: "target/release/bundle/dmg/*.dmg" }
-          - { name: Windows, os: windows-latest, artifact: "target/release/bundle/nsis/*.exe" }
+        include: ${{ fromJSON(needs.plan.outputs.systems) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -110,5 +122,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Plume-${{ matrix.name }}
-          path: ${{ matrix.artifact }}
+          path: ${{ matrix.installer }}
           if-no-files-found: error

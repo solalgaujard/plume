@@ -222,6 +222,9 @@ fn swift_number_and_uuid_formats() {
     assert_eq!(swift_double(9.5e15), "9.5e+15");
     assert_eq!(swift_double(1.2345678901234568e17), "1.2345678901234568e+17");
     assert_eq!(swift_double(350609.62749999977), "350609.62749999977");
+    assert_eq!(swift_double(0.81671905517578125), "0.8167190551757812"); // exact tie: even digit, as Swift
+    assert_eq!(swift_double(-2.5), "-2.5");
+    assert_eq!(swift_double(100.0), "100");
     assert!(json::parse_uuid("6f2a7c1e-0b1d-4c55-9c0a-1b2c3d4e5f60").is_some());
     assert!(json::parse_uuid("6F2A7C1E0B1D4C559C0A1B2C3D4E5F60").is_none());
     let id = json::parse_uuid("6f2a7c1e-0b1d-4c55-9c0a-1b2c3d4e5f60").unwrap();

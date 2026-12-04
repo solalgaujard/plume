@@ -146,16 +146,38 @@ pub fn swift_double(v: f64) -> String {
         return "0".into();
     }
     let a = v.abs();
-    if (1e-4..=9_007_199_254_740_992.0).contains(&a) {
-        let s = format!("{v}");
-        return s.strip_suffix(".0").map(str::to_string).unwrap_or(s);
-    }
-    // `{:e}` gives the shortest digits: "1.2345678901234568e17", "1e-5".
-    let s = format!("{v:e}");
+    // Shortest digits that read back to `v`. When two candidates of that length are equally close, Swift keeps the
+    // even one: `{:.N$e}` rounds the exact value half to even, Ryu (`{:e}`) does not always.
+    let shortest = format!("{v:e}");
+    let (m0, _) = shortest.split_once('e').unwrap_or((&shortest, "0"));
+    let digits = m0.chars().filter(char::is_ascii_digit).count();
+    let even = format!("{v:.prec$e}", prec = digits.saturating_sub(1));
+    let s = if even.parse::<f64>() == Ok(v) { even } else { shortest };
     let (mantissa, exp) = s.split_once('e').unwrap_or((&s, "0"));
     let exp: i32 = exp.parse().unwrap_or(0);
+    if (1e-4..=9_007_199_254_740_992.0).contains(&a) {
+        return plain(mantissa, exp);
+    }
     let sign = if exp < 0 { '-' } else { '+' };
     format!("{mantissa}e{sign}{:02}", exp.abs())
+}
+
+/// "-1.2345" with exponent 2 → "-123.45"; no trailing ".0".
+fn plain(mantissa: &str, exp: i32) -> String {
+    let (sign, m) = match mantissa.strip_prefix('-') {
+        Some(m) => ("-", m),
+        None => ("", mantissa),
+    };
+    let digits: String = m.chars().filter(char::is_ascii_digit).collect();
+    let point = 1 + exp; // position of the decimal point in `digits`
+    let body = if point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
+    } else if point as usize >= digits.len() {
+        format!("{digits}{}", "0".repeat(point as usize - digits.len()))
+    } else {
+        format!("{}.{}", &digits[..point as usize], &digits[point as usize..])
+    };
+    format!("{sign}{body}")
 }
 
 // ── Tolerant reading ─────────────────────────────────────────────────────────────────────────────────────────

@@ -124,3 +124,39 @@ jobs:
           name: Plume-${{ matrix.name }}
           path: ${{ matrix.installer }}
           if-no-files-found: error
+
+  # A second Windows installer that runs Whisper on the graphics card (Vulkan: NVIDIA, AMD and Intel).
+  # Experimental: it is built here but no machine of the continuous integration has a graphics card to run it.
+  bundle-windows-gpu:
+    name: Installer (Windows, GPU)
+    needs: test
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: gpu
+      - name: Vulkan SDK
+        shell: bash
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          sdk=$(ls -d /c/VulkanSDK/*/ | sort | tail -1)
+          echo "VULKAN_SDK=$(cygpath -w "${sdk%/}")" >> "$GITHUB_ENV"
+          echo "$(cygpath -w "${sdk}Bin")" >> "$GITHUB_PATH"
+      - run: npm ci
+      - run: npm --prefix ui ci
+      - name: Build the installer
+        run: npx tauri build --features vulkan
+      - name: Name it
+        shell: bash
+        run: for f in target/release/bundle/nsis/*-setup.exe; do mv "$f" "${f%-setup.exe}-gpu-setup.exe"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Plume-Windows-GPU
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error

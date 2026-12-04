@@ -4,6 +4,12 @@
 //! with the number of failures.
 //!
 //!   cargo run -p plume-platform --example winprobe
+//!
+//! With arguments, it runs a whole dictation in the real app instead: Plume is started on a data folder of its
+//! own with a WAV file in place of the microphone, Ctrl+Windows is held by script while the file plays, and the
+//! text is read back from Notepad.
+//!
+//!   winprobe dictate <plume.exe> <speech.wav> <seconds to hold> <folder with the model files> <words expected>
 
 #[cfg(not(windows))]
 fn main() {
@@ -38,6 +44,80 @@ fn main() {
             failures += 1;
         }
     };
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("dictate") {
+        let [_, plume, wav, hold, models, expected] = &args[..] else {
+            eprintln!("usage: winprobe dictate <plume.exe> <speech.wav> <seconds> <models folder> <words expected>");
+            std::process::exit(2);
+        };
+        // A data folder of its own, with the lightest model already in place and no AI.
+        let data = std::env::temp_dir().join(format!("plume-e2e-{}", std::process::id()));
+        std::fs::create_dir_all(data.join("models")).expect("data folder");
+        for entry in std::fs::read_dir(models).expect("models folder").flatten() {
+            if entry.path().extension().is_some_and(|x| x == "bin") {
+                std::fs::copy(entry.path(), data.join("models").join(entry.file_name())).expect("copy of a model");
+            }
+        }
+        std::fs::write(
+            data.join("settings.json"),
+            r#"{"hotkey":"ctrlWin","engine":"off","polishEngine":"off","autoReview":false,"language":"en","transcriptionModel":"small","sounds":false,"duckVolume":false}"#,
+        )
+        .expect("settings");
+        let log = data.join("logs").join("dictee.log");
+        let read_log = || std::fs::read_to_string(&log).unwrap_or_default();
+
+        let mut app = std::process::Command::new(plume)
+            .arg("--hidden")
+            .env("PLUME_DATA_DIR", &data)
+            .env("PLUME_FEED_WAV", wav)
+            .spawn()
+            .expect("Plume did not start");
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(90) && !read_log().contains("whisper ready") {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        check("Plume starts and loads its model", read_log().contains("whisper ready"), format!("{:.0}s", started.elapsed().as_secs_f64()));
+        check("the dictation key is listened to", read_log().contains("listening to the dictation key"), String::new());
+
+        let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("notepad did not start");
+        std::thread::sleep(Duration::from_secs(4));
+        check("Notepad is in front", front_app().id.contains("notepad"), front_app().id);
+
+        press(VK_LCONTROL, true);
+        press(VK_LWIN, true);
+        std::thread::sleep(Duration::from_secs_f64(hold.parse().unwrap_or(12.0)));
+        press(VK_LWIN, false);
+        press(VK_LCONTROL, false);
+
+        // The text arrives after the transcription: wait for it in the field.
+        let wanted = expected.to_lowercase();
+        let waited = std::time::Instant::now();
+        let mut field = String::new();
+        while waited.elapsed() < Duration::from_secs(60) {
+            field = focused_text().unwrap_or_default();
+            if field.to_lowercase().contains(&wanted) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        check("the dictation started", read_log().contains("started in"), String::new());
+        check(
+            "the dictated text is in Notepad",
+            field.to_lowercase().contains(&wanted),
+            format!("after {:.1}s the field holds: {field:?}", waited.elapsed().as_secs_f64()),
+        );
+        check("front app unchanged: the pill did not take the focus", front_app().id.contains("notepad"), front_app().id);
+
+        println!("--- log of the app");
+        for line in read_log().lines().filter(|l| !l.contains("\"debug\"")) {
+            println!("{line}");
+        }
+        let _ = notepad.kill();
+        let _ = app.kill();
+        println!("{failures} failure(s)");
+        std::process::exit(failures);
+    }
 
     println!("system: {} · locale {}", os_version(), system_locale());
     check("locale", !system_locale().is_empty(), system_locale());

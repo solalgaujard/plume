@@ -74,6 +74,13 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo run --release -p plume-platform --example winprobe
 
+      - name: Windows — a whole dictation in the real app (file for microphone, scripted key, text read in Notepad)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build --release -p plume --features custom-protocol
+          cargo run --release -p plume-platform --example winprobe -- dictate target/release/plume.exe ci-models/jfk.wav 12.5 ci-models "ask not what your country can do for you"
+
   bundle:
     name: Installer (${{ matrix.name }})
     needs: test

@@ -623,79 +623,6 @@ pub fn restore_volume() {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn press(keys: &mut Keys, hotkey: Hotkey, vk: VIRTUAL_KEY, down: bool) -> (Vec<InputEvent>, bool) {
-        on_key(keys, hotkey, vk.0, down)
-    }
-
-    #[test]
-    fn ctrl_win_is_held_only_when_both_are_down() {
-        let mut keys = Keys::default();
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, true).0, vec![]);
-        assert_eq!(
-            press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0,
-            vec![InputEvent::Hotkey { down: true, command: false }]
-        );
-        // Key repeat of a held modifier changes nothing.
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0, vec![]);
-        assert_eq!(
-            press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, false).0,
-            vec![InputEvent::Hotkey { down: false, command: false }]
-        );
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, false).0, vec![]);
-    }
-
-    #[test]
-    fn shift_switches_to_command_mode() {
-        let mut keys = Keys::default();
-        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
-        press(&mut keys, Hotkey::CtrlWin, VK_RCONTROL, true);
-        assert_eq!(
-            press(&mut keys, Hotkey::CtrlWin, VK_RWIN, true).0,
-            vec![InputEvent::Hotkey { down: true, command: true }]
-        );
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, false).0, vec![InputEvent::Modifier { command: false }]);
-    }
-
-    #[test]
-    fn right_control_alone() {
-        let mut keys = Keys::default();
-        assert_eq!(press(&mut keys, Hotkey::RightControl, VK_LCONTROL, true).0, vec![]);
-        assert_eq!(
-            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, true).0,
-            vec![InputEvent::Hotkey { down: true, command: false }]
-        );
-        assert_eq!(
-            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, false).0,
-            vec![InputEvent::Hotkey { down: false, command: false }]
-        );
-    }
-
-    #[test]
-    fn ordinary_keys() {
-        let mut keys = Keys::default();
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, true), (vec![InputEvent::Key(Key::Space)], true));
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_ESCAPE, true), (vec![InputEvent::Key(Key::Escape)], true));
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::Other)]);
-        // Releasing an ordinary key is not an event.
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, false), (vec![], false));
-        // Alt+Shift+V: paste the last dictation again.
-        press(&mut keys, Hotkey::CtrlWin, VK_LMENU, true);
-        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
-        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::PasteLast)]);
-    }
-
-    #[test]
-    fn executable_names() {
-        assert_eq!(display_name("code.exe"), "Code");
-        assert_eq!(display_name("WindowsTerminal.exe"), "WindowsTerminal");
-        assert_eq!(display_name(""), "");
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // System facts
 // ---------------------------------------------------------------------------------------------------------------
@@ -787,4 +714,77 @@ pub fn running_apps() -> Vec<AppInfo> {
         let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(Some(collect_window), LPARAM(&mut apps as *mut _ as isize));
     }
     apps
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(keys: &mut Keys, hotkey: Hotkey, vk: VIRTUAL_KEY, down: bool) -> (Vec<InputEvent>, bool) {
+        on_key(keys, hotkey, vk.0, down)
+    }
+
+    #[test]
+    fn ctrl_win_is_held_only_when_both_are_down() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0,
+            vec![InputEvent::Hotkey { down: true, command: false }]
+        );
+        // Key repeat of a held modifier changes nothing.
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_LCONTROL, false).0,
+            vec![InputEvent::Hotkey { down: false, command: false }]
+        );
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LWIN, false).0, vec![]);
+    }
+
+    #[test]
+    fn shift_switches_to_command_mode() {
+        let mut keys = Keys::default();
+        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
+        press(&mut keys, Hotkey::CtrlWin, VK_RCONTROL, true);
+        assert_eq!(
+            press(&mut keys, Hotkey::CtrlWin, VK_RWIN, true).0,
+            vec![InputEvent::Hotkey { down: true, command: true }]
+        );
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, false).0, vec![InputEvent::Modifier { command: false }]);
+    }
+
+    #[test]
+    fn right_control_alone() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::RightControl, VK_LCONTROL, true).0, vec![]);
+        assert_eq!(
+            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, true).0,
+            vec![InputEvent::Hotkey { down: true, command: false }]
+        );
+        assert_eq!(
+            press(&mut keys, Hotkey::RightControl, VK_RCONTROL, false).0,
+            vec![InputEvent::Hotkey { down: false, command: false }]
+        );
+    }
+
+    #[test]
+    fn ordinary_keys() {
+        let mut keys = Keys::default();
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, true), (vec![InputEvent::Key(Key::Space)], true));
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_ESCAPE, true), (vec![InputEvent::Key(Key::Escape)], true));
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::Other)]);
+        // Releasing an ordinary key is not an event.
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VK_SPACE, false), (vec![], false));
+        // Alt+Shift+V: paste the last dictation again.
+        press(&mut keys, Hotkey::CtrlWin, VK_LMENU, true);
+        press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
+        assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::PasteLast)]);
+    }
+
+    #[test]
+    fn executable_names() {
+        assert_eq!(display_name("code.exe"), "Code");
+        assert_eq!(display_name("WindowsTerminal.exe"), "WindowsTerminal");
+        assert_eq!(display_name(""), "");
+    }
 }

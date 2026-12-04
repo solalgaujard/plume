@@ -136,20 +136,18 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         Ok(page) => format!("index.html?page={page}"),
         Err(_) => "index.html".to_string(),
     };
-    let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
         .title("Plume")
         .inner_size(940.0, 660.0)
         .min_inner_size(820.0, 560.0)
         .visible(visible);
+    // On macOS the title bar melts into the window; the page keeps the top 32 points for the window buttons.
     #[cfg(target_os = "macos")]
-    {
-        // The title bar melts into the window; the page keeps the top 32 points for the window buttons.
-        builder = builder
-            .transparent(true)
-            .title_bar_style(tauri::TitleBarStyle::Overlay)
-            .hidden_title(true)
-            .traffic_light_position(tauri::LogicalPosition::new(18.0, 20.0));
-    }
+    let builder = builder
+        .transparent(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(18.0, 20.0));
     let window = builder.build()?;
     glass::apply_theme(&window, plume.settings().appearance.raw());
     glass::prepare_main(&window);

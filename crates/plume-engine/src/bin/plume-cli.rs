@@ -2,6 +2,7 @@
 //!
 //!   plume-cli transcribe <file.wav> [--model <path>] [--vad <path>] [--lang fr] [--prompt "…"] [--fitted <min frames>] [--cpu] [--threads n]
 //!   plume-cli bench <folder of wav> --model <path> [--vad <path>] [--lang fr] [--fitted <min frames>] [--cpu] [--json out.json]
+//!   plume-cli speed --model <path> [--vad <path>] [--cpu]      the start-up speed test of the app, on this machine
 //!   plume-cli devices
 
 use std::path::{Path, PathBuf};
@@ -66,6 +67,18 @@ fn main() {
             for d in audio::input_devices() {
                 println!("{}\t{}", d.id, d.name);
             }
+        }
+        Some("speed") => {
+            let model = args.model.clone().unwrap_or_else(|| fail("--model <path> is required"));
+            let transcriber = plume_engine::transcriber::Transcriber::new();
+            let started = std::time::Instant::now();
+            let test = transcriber.load(&model, args.vad.as_deref(), args.options.use_gpu).unwrap_or_else(|e| fail(&e.to_string()));
+            println!(
+                "six seconds of speech in {:.2}s (fitted window: {}); ready after {:.1}s",
+                test.seconds,
+                test.fitted,
+                started.elapsed().as_secs_f64()
+            );
         }
         Some("transcribe") => {
             let file = args.positional.get(1).unwrap_or_else(|| fail("transcribe <file.wav>"));

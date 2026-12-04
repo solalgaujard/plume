@@ -67,7 +67,7 @@ impl Default for Pill {
 /// app in front. When there is nothing to show, the page inside is simply empty.
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("pill.html".into()))
-        .title("Plume")
+        .title("Plume pill")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
         .transparent(true)

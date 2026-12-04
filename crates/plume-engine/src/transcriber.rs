@@ -109,27 +109,26 @@ pub struct SpeedTest {
     pub fitted: bool,
 }
 
-/// Six seconds of a voice-like signal. What is said does not matter: the cost of Whisper is in the encoder,
-/// which only depends on the size of the window. The second run is the one measured (the first one warms up
-/// the GPU or the caches).
-fn speed_test(engine: &WhisperEngine) -> Result<SpeedTest, EngineError> {
-    let audio = test_signal(6.0);
-    engine.transcribe(&audio, "en", "")?;
-    let (_, timing) = engine.transcribe(&audio, "en", "")?;
-    Ok(SpeedTest { seconds: timing.seconds, fitted: false })
+/// Six seconds of real speech shipped inside the app (the opening of John F. Kennedy's inaugural address,
+/// a public-domain recording that whisper.cpp uses as its sample). A synthetic signal does not do: on a
+/// processor alone, Whisper can spend fifteen seconds decoding a tone it cannot make sense of, where the same
+/// length of speech takes one.
+const SPEED_SAMPLE: &[u8] = include_bytes!("../assets/speed-test.wav");
+
+fn speed_sample() -> Vec<f32> {
+    hound::WavReader::new(std::io::Cursor::new(SPEED_SAMPLE))
+        .map(|mut reader| reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect())
+        .unwrap_or_default()
 }
 
-/// A buzzing tone with the rhythm of syllables: enough for the voice detector to let it through.
-fn test_signal(seconds: f64) -> Vec<f32> {
-    let rate = 16_000.0;
-    (0..(seconds * rate) as usize)
-        .map(|i| {
-            let t = i as f64 / rate;
-            let syllable = (0.5 - 0.5 * (2.0 * std::f64::consts::PI * 4.0 * t).cos()).powf(0.5);
-            let voice: f64 = (1..=6).map(|h| (2.0 * std::f64::consts::PI * 140.0 * h as f64 * t).sin() / h as f64).sum();
-            (0.25 * syllable * voice) as f32
-        })
-        .collect()
+/// Times one transcription of the sample. The model was just loaded: the first run pays for the warm-up of a
+/// GPU, so on a GPU the second run is the one measured; on a processor the first is already representative.
+fn speed_test(engine: &WhisperEngine) -> Result<SpeedTest, EngineError> {
+    let audio = speed_sample();
+    let (_, first) = engine.transcribe(&audio, "en", "")?;
+    // A slow first run is not repeated: the wait at start-up would double for nothing.
+    let timing = if first.seconds > 1.5 { first } else { engine.transcribe(&audio, "en", "")?.1 };
+    Ok(SpeedTest { seconds: timing.seconds, fitted: false })
 }
 
 #[cfg(test)]
@@ -159,10 +158,10 @@ mod tests {
     }
 
     #[test]
-    fn the_test_signal_is_loud_enough_and_bounded() {
-        let s = test_signal(1.0);
-        assert_eq!(s.len(), 16_000);
+    fn the_speed_sample_is_six_seconds_of_audible_speech() {
+        let s = speed_sample();
+        assert_eq!(s.len(), 96_000);
         let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        assert!(peak > 0.1 && peak < 1.0, "{peak}");
+        assert!(peak > 0.1 && peak <= 1.0, "{peak}");
     }
 }

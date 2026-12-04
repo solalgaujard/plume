@@ -37,6 +37,39 @@ fn main() {
         std::thread::sleep(Duration::from_millis(60));
     }
 
+    /// Clicks in the middle of the first visible window of a process.
+    fn click_window_of(pid: u32) {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetCursorPos};
+        struct Search(u32, Option<RECT>);
+        unsafe extern "system" fn visit(window: HWND, lparam: LPARAM) -> windows::core::BOOL {
+            let search = &mut *(lparam.0 as *mut Search);
+            let mut owner = 0u32;
+            GetWindowThreadProcessId(window, Some(&mut owner));
+            let mut rect = RECT::default();
+            if owner == search.0 && IsWindowVisible(window).as_bool() && GetWindowRect(window, &mut rect).is_ok() && rect.right - rect.left > 200 {
+                search.1 = Some(rect);
+                return false.into();
+            }
+            true.into()
+        }
+        let mut search = Search(pid, None);
+        unsafe {
+            let _ = EnumWindows(Some(visit), LPARAM(&mut search as *mut _ as isize));
+            let Some(rect) = search.1 else {
+                println!("no window found for process {pid}");
+                return;
+            };
+            let _ = SetCursorPos((rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2);
+            for flags in [MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP] {
+                let input = INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: flags, ..Default::default() } } };
+                SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+    }
+
     let mut failures = 0;
     let mut check = |name: &str, ok: bool, detail: String| {
         println!("{} {name} — {detail}", if ok { "PASS" } else { "FAIL" });
@@ -71,6 +104,7 @@ fn main() {
             .arg("--hidden")
             .env("PLUME_DATA_DIR", &data)
             .env("PLUME_FEED_WAV", wav)
+            .env("PLUME_TRACE_INPUT", "1")
             .spawn()
             .expect("Plume did not start");
         let started = std::time::Instant::now();
@@ -80,9 +114,18 @@ fn main() {
         check("Plume starts and loads its model", read_log().contains("whisper ready"), format!("{:.0}s", started.elapsed().as_secs_f64()));
         check("the dictation key is listened to", read_log().contains("listening to the dictation key"), String::new());
 
+        let before = front_app();
+        println!("in front once Plume has started: {} {:?}", before.id, before.window_title);
         let mut notepad = std::process::Command::new("notepad.exe").spawn().expect("notepad did not start");
         std::thread::sleep(Duration::from_secs(4));
-        check("Notepad is in front", front_app().id.contains("notepad"), front_app().id);
+        if !front_app().id.contains("notepad") {
+            // Windows does not give the foreground to a window opened by a background program: do what a
+            // person does, click in it.
+            click_window_of(notepad.id());
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let front = front_app();
+        check("Notepad is in front", front.id.contains("notepad"), format!("{} {:?}", front.id, front.window_title));
 
         press(VK_LCONTROL, true);
         press(VK_LWIN, true);
@@ -110,7 +153,7 @@ fn main() {
         check("front app unchanged: the pill did not take the focus", front_app().id.contains("notepad"), front_app().id);
 
         println!("--- log of the app");
-        for line in read_log().lines().filter(|l| !l.contains("\"debug\"")) {
+        for line in read_log().lines() {
             println!("{line}");
         }
         let _ = notepad.kill();

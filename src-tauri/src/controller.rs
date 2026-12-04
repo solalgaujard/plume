@@ -64,7 +64,13 @@ pub fn style_for(app: &FrontApp, settings: &Settings, os: Os) -> Style {
 /// The handler given to the keyboard and mouse listener: feeds the key state machine and the pill.
 pub fn input_handler(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) -> InputHandler {
     let started = Instant::now();
+    // `PLUME_TRACE_INPUT`: logs the kind of every keyboard event (never which key), to see what reaches Plume
+    // on a system where the dictation key does nothing.
+    let trace = std::env::var_os("PLUME_TRACE_INPUT").is_some();
     Box::new(move |event| {
+        if trace && !matches!(event, InputEvent::MouseMove { .. }) {
+            log::info!("input: {event:?}");
+        }
         let machine_event = match event {
             InputEvent::MouseMove { .. } | InputEvent::MouseDown { .. } | InputEvent::MouseUp { .. } => {
                 return plume.pill.on_mouse(&plume, event);
@@ -82,6 +88,9 @@ pub fn input_handler(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) -> I
             },
         };
         let output = lock(&machine).handle(machine_event, started.elapsed().as_secs_f64());
+        if trace && !output.actions.is_empty() {
+            log::info!("actions: {:?}", output.actions);
+        }
         for action in output.actions {
             plume.send(Msg::Action(action));
         }

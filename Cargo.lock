@@ -3058,7 +3058,7 @@ dependencies = [
 
 [[package]]
 name = "plume"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "chrono",
  "keyring",
@@ -3081,7 +3081,7 @@ dependencies = [
 
 [[package]]
 name = "plume-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "fancy-regex",
  "serde",
@@ -3093,7 +3093,7 @@ dependencies = [
 
 [[package]]
 name = "plume-engine"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "cpal",
  "hound",
@@ -3109,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "plume-platform"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "accessibility-sys",
  "block2",

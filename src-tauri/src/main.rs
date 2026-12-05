@@ -45,6 +45,12 @@ fn warned_about_plume_1() -> bool {
     WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// True from the second call on: the Accessibility prompt is shown once per launch.
+fn asked_for_accessibility() -> bool {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Started at login: the window stays closed, Plume waits in the menu bar.
 const HIDDEN_FLAG: &str = "--hidden";
 
@@ -205,7 +211,20 @@ fn start_listener(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) {
                 plume.emit_status();
                 return;
             }
-            Err(PlatformError::NotPermitted) => std::thread::sleep(Duration::from_secs(2)),
+            Err(PlatformError::NotPermitted) => {
+                // First refusal: show the system's own prompt, which leads to the right page of the settings,
+                // and say on the pill what is missing. Then keep trying quietly.
+                if !asked_for_accessibility() {
+                    log::warn!("the system does not allow listening to the keyboard yet: asking");
+                    plume_platform::request_permission(plume_platform::PermissionKind::Accessibility);
+                    let text = plume.lang().pick(
+                        "Autorise Plume dans Réglages Système > Confidentialité et sécurité > Accessibilité",
+                        "Allow Plume in System Settings > Privacy & Security > Accessibility",
+                    );
+                    plume.pill.flash(&plume, text, true, 12.0);
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
             Err(error) => {
                 log::error!("the dictation key cannot be listened to: {error}");
                 return;
@@ -230,6 +249,10 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     {
         let (plume, machine) = (plume.clone(), machine.clone());
         std::thread::Builder::new().name("plume-controller".into()).spawn(move || controller::run(plume, machine, messages))?;
+    }
+    // The microphone prompt comes now rather than in the middle of the first dictation.
+    if plume_platform::permission(plume_platform::PermissionKind::Microphone) == plume_platform::Permission::Undetermined {
+        plume_platform::request_permission(plume_platform::PermissionKind::Microphone);
     }
     start_listener(plume.clone(), machine);
     setup::prepare(plume.clone());

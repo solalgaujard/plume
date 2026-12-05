@@ -251,8 +251,12 @@ const VAD_OVERLAP_SECONDS: f32 = 0.1;
 const VAD_GAP: usize = SAMPLE_RATE / 10;
 
 fn load_vad(model: &Path) -> Option<Mutex<WhisperVadContext>> {
-    // whisper.cpp's own defaults: four threads on the processor (the model is under a megabyte).
-    match WhisperVadContext::new(model.to_str()?, WhisperVadContextParams::default()) {
+    // One thread on the processor. The model is under a megabyte and runs once per 32 ms of audio, each run ending
+    // with the threads waiting for one another: with more threads than cores (whisper.cpp's default is four, a
+    // small PC or a test machine has two) those waits collapse, and 11 s of speech took 668 s on Windows.
+    let mut params = WhisperVadContextParams::default();
+    params.set_n_threads(1);
+    match WhisperVadContext::new(model.to_str()?, params) {
         Ok(vad) => Some(Mutex::new(vad)),
         Err(error) => {
             log::warn!("the voice detector could not be loaded ({error}): pauses are sent to Whisper");

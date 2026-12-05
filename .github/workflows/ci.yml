@@ -112,9 +112,10 @@ jobs:
       - name: Transcription is faster than speech
         shell: bash
         run: |
-          # Eleven seconds of speech with the lightest model: a build of whisper.cpp without optimisation takes
-          # fifty seconds here, a correct one a few.
-          seconds=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --lang en 2>&1 >/dev/null | sed -n 's/.*of audio in \([0-9.]*\)s.*/\1/p')
+          # Eleven seconds of speech with the lightest model, through the voice detector as in the app: a build of
+          # whisper.cpp without optimisation takes fifty seconds here, a detector run on more threads than cores
+          # took 668, a correct build a few.
+          seconds=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en 2>&1 >/dev/null | sed -n 's/.*of audio in \([0-9.]*\)s.*/\1/p')
           echo "11 s of speech transcribed in ${seconds} s"
           awk -v s="$seconds" 'BEGIN { exit !(s > 0 && s < 11) }'
 

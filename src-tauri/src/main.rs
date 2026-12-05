@@ -167,8 +167,8 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .hidden_title(true)
         .traffic_light_position(tauri::LogicalPosition::new(18.0, 20.0));
     let window = builder.build()?;
-    glass::apply_theme(&window, plume.settings().appearance.raw());
     glass::prepare_main(&window);
+    glass::apply_theme(&window, plume.settings().appearance.raw());
     Ok(())
 }
 
@@ -302,9 +302,21 @@ fn main() {
         .setup(|app| setup(app.handle()))
         .on_window_event(|window, event| {
             // Closing the window does not quit Plume: it keeps listening from the menu bar.
-            if let (WindowEvent::CloseRequested { api, .. }, "main") = (event, window.label()) {
-                api.prevent_close();
-                let _ = window.hide();
+            match (event, window.label()) {
+                (WindowEvent::CloseRequested { api, .. }, "main") => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                // The system switched between light and dark while Plume follows it: the paper behind the glass too.
+                (WindowEvent::ThemeChanged(theme), "main") => {
+                    let plume = state::plume(window.app_handle());
+                    if plume.settings().appearance.raw() == "system" {
+                        if let Some(main) = window.app_handle().get_webview_window("main") {
+                            glass::set_backdrop(&main, *theme == tauri::Theme::Dark);
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .build(tauri::generate_context!())

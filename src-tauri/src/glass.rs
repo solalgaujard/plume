@@ -18,7 +18,17 @@ pub fn apply_theme(window: &WebviewWindow, appearance: &str) {
         _ => None,
     };
     let _ = window.set_theme(theme);
+    let dark = match theme {
+        Some(chosen) => chosen == tauri::Theme::Dark,
+        None => window.theme().map(|t| t == tauri::Theme::Dark).unwrap_or(false),
+    };
+    set_backdrop(window, dark);
 }
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_backdrop(_window: &WebviewWindow, _dark: bool) {}
+#[cfg(target_os = "macos")]
+pub use mac::set_backdrop;
 
 #[cfg(not(target_os = "macos"))]
 pub fn prepare_main(_window: &WebviewWindow) {}
@@ -51,6 +61,31 @@ mod mac {
     const STATUS_LEVEL: isize = 25;
     /// canJoinAllSpaces | stationary | ignoresCycle | fullScreenAuxiliary.
     const PILL_BEHAVIOR: usize = (1 << 0) | (1 << 4) | (1 << 6) | (1 << 8);
+
+    /// The paper behind the glass of the main window.
+    static BACKDROP: AtomicUsize = AtomicUsize::new(0);
+    /// NSViewWidthSizable | NSViewHeightSizable.
+    const FILL: usize = 2 | 16;
+    /// The page colours of the interface (`--background` in `ui/src/styles/tokens.css`), light and dark.
+    const PAPER: [(f64, f64, f64); 2] = [(254.0, 253.0, 251.0), (28.0, 27.0, 29.0)];
+
+    /// Paints the paper of the window behind its glass. Glass takes its look from what is behind it: through a
+    /// transparent window it would show the desktop and turn grey; on the paper of the window it reads as the
+    /// light floating panel of a system sidebar.
+    pub fn set_backdrop(window: &WebviewWindow, dark: bool) {
+        let handle = window.clone();
+        let _ = window.run_on_main_thread(move || unsafe {
+            let view = BACKDROP.load(Ordering::Relaxed) as *mut AnyObject;
+            if view.is_null() || handle.label() != "main" {
+                return;
+            }
+            let (r, g, b) = PAPER[dark as usize];
+            let color: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: 1.0f64];
+            let cg: *mut std::ffi::c_void = msg_send![color, CGColor];
+            let layer: *mut AnyObject = msg_send![view, layer];
+            let _: () = msg_send![layer, setBackgroundColor: cg];
+        });
+    }
 
     /// The glass view of the pill and the ink layer under it (only touched on the main thread; kept as
     /// addresses between calls).
@@ -125,8 +160,15 @@ mod mac {
             let frame = NSRect::new(NSPoint::new(x, bottom), NSSize::new(width, (size.height - top - bottom).max(0.0)));
             let glass = make_glass(frame, radius, false);
             let _: () = msg_send![glass, setAutoresizingMask: HEIGHT_SIZABLE];
+            let paper: *mut AnyObject = msg_send![class!(NSView), alloc];
+            let paper: *mut AnyObject = msg_send![paper, initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), size)];
+            let _: () = msg_send![paper, setWantsLayer: true];
+            let _: () = msg_send![paper, setAutoresizingMask: FILL];
             let nil: *mut AnyObject = std::ptr::null_mut();
+            // From back to front: the paper, the glass, then the web view.
             let _: () = msg_send![content, addSubview: glass, positioned: BELOW, relativeTo: nil];
+            let _: () = msg_send![content, addSubview: paper, positioned: BELOW, relativeTo: nil];
+            BACKDROP.store(paper as usize, Ordering::Relaxed);
         });
     }
 

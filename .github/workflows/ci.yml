@@ -277,6 +277,8 @@ jobs:
         shell: pwsh
         env:
           PLUME_E2E_WAIT: "600"
+          # whisper.cpp keeps real graphics cards only; a software device has to be named (it is device 0 here).
+          GGML_VK_VISIBLE_DEVICES: "0"
         run: |
           $installer = Get-ChildItem target/release/bundle/nsis/*-gpu-setup.exe | Select-Object -First 1
           $run = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru

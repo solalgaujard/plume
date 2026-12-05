@@ -34,7 +34,7 @@ Download the installer for your system from the [Releases](../../releases) page.
 notarised by Apple: the first time, right-click it and choose Open. Plume asks for two permissions: the microphone,
 and Accessibility (to hear the dictation key and paste the text).
 
-**Windows** (10 or 11). Run the `.exe`. Windows SmartScreen warns about an unknown publisher: choose "More info",
+**Windows** (10 or 11, a processor with AVX2: Intel since 2013, AMD since 2015). Run the `.exe`. Windows SmartScreen warns about an unknown publisher: choose "More info",
 then "Run anyway".
 
 On first launch Plume downloads its speech model (60 to 574 MB depending on the machine, once).
@@ -93,7 +93,12 @@ useful thing you can send.
 ## Build from source
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 or later, and CMake. On Windows also the
-Visual Studio C++ build tools and LLVM (for `bindgen`).
+Visual Studio C++ build tools and LLVM (for `bindgen`), and these variables set before building: without them
+Visual Studio compiles whisper.cpp as plain C and transcription is tens of times slower.
+
+```
+set GGML_NATIVE=OFF & set GGML_AVX=ON & set GGML_AVX2=ON & set GGML_FMA=ON & set GGML_F16C=ON
+```
 
 ```sh
 npm install && npm run setup     # Tauri CLI and the interface's dependencies

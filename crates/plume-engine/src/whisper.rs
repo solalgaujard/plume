@@ -84,11 +84,12 @@ impl WhisperEngine {
             .map_err(|e| EngineError::Whisper(format!("the model state could not be created: {e}")))?;
         let threads = options.threads.unwrap_or_else(fast_cores);
         log::info!(
-            "whisper loaded in {:.1}s (whisper.cpp {}, {} threads, gpu {})",
+            "whisper loaded in {:.1}s (whisper.cpp {}, {} threads, gpu {}); {}",
             started.elapsed().as_secs_f64(),
             whisper_rs::get_whisper_version(),
             threads,
-            options.use_gpu
+            options.use_gpu,
+            system_info()
         );
         Ok(Self {
             state: Mutex::new(state),
@@ -200,6 +201,12 @@ impl WhisperEngine {
             }
         }
     }
+}
+
+/// What whisper.cpp was built with and found on this processor ("AVX2 = 1 | NEON = 0 …"). Without AVX2 on a
+/// PC, transcription is tens of times slower: this line is the first thing to read when Plume is slow.
+pub fn system_info() -> String {
+    whisper_rs::print_system_info().trim().to_string()
 }
 
 /// whisper.cpp prints its loading report on stderr: route it to the `log` crate instead, once.

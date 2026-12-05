@@ -32,6 +32,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      # Same processor baseline for every x86 installer: AVX2 (2013 and later), set by hand rather than detected
+      # on the machine that builds.
+      - name: Processor instructions for whisper.cpp (x86)
+        if: matrix.target != 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          {
+            echo "GGML_NATIVE=OFF"
+            echo "GGML_AVX=ON"
+            echo "GGML_AVX2=ON"
+            echo "GGML_FMA=ON"
+            echo "GGML_F16C=ON"
+          } >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm --prefix ui ci
       - uses: tauri-apps/tauri-action@v0

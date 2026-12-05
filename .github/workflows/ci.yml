@@ -56,6 +56,21 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
+      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
+      # and not only on processors like the one that built it.
+      - name: Processor instructions for whisper.cpp (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo "GGML_NATIVE=OFF"
+            echo "GGML_AVX=ON"
+            echo "GGML_AVX2=ON"
+            echo "GGML_FMA=ON"
+            echo "GGML_F16C=ON"
+          } >> "$GITHUB_ENV"
+
       - name: Interface — install, test, build
         working-directory: ui
         run: |
@@ -115,6 +130,21 @@ jobs:
             ui/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
+      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
+      # and not only on processors like the one that built it.
+      - name: Processor instructions for whisper.cpp (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo "GGML_NATIVE=OFF"
+            echo "GGML_AVX=ON"
+            echo "GGML_AVX2=ON"
+            echo "GGML_FMA=ON"
+            echo "GGML_F16C=ON"
+          } >> "$GITHUB_ENV"
+
       - run: npm ci
       - run: npm --prefix ui ci
       - name: Build the installer
@@ -148,6 +178,21 @@ jobs:
           sdk=$(ls -d /c/VulkanSDK/*/ | sort | tail -1)
           echo "VULKAN_SDK=$(cygpath -w "${sdk%/}")" >> "$GITHUB_ENV"
           echo "$(cygpath -w "${sdk}Bin")" >> "$GITHUB_PATH"
+      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
+      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
+      # and not only on processors like the one that built it.
+      - name: Processor instructions for whisper.cpp (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo "GGML_NATIVE=OFF"
+            echo "GGML_AVX=ON"
+            echo "GGML_AVX2=ON"
+            echo "GGML_FMA=ON"
+            echo "GGML_F16C=ON"
+          } >> "$GITHUB_ENV"
+
       - run: npm ci
       - run: npm --prefix ui ci
       - name: Build the installer

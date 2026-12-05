@@ -32,7 +32,7 @@ Télécharge l'installateur de ton système sur la page [Releases](../../release
 par Apple : la première fois, clic droit sur l'app, puis Ouvrir. Plume demande deux autorisations : le micro, et
 l'Accessibilité (pour entendre la touche de dictée et coller le texte).
 
-**Windows** (10 ou 11). Lance le `.exe`. Windows SmartScreen prévient que l'éditeur est inconnu : « Informations
+**Windows** (10 ou 11, processeur avec AVX2 : Intel depuis 2013, AMD depuis 2015). Lance le `.exe`. Windows SmartScreen prévient que l'éditeur est inconnu : « Informations
 complémentaires », puis « Exécuter quand même ».
 
 Au premier lancement, Plume télécharge son modèle de transcription (60 à 574 Mo selon la machine, une seule fois).

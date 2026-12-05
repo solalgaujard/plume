@@ -42,6 +42,9 @@ struct Inner {
 
 pub struct Pill {
     inner: Mutex<Inner>,
+    /// Events for the page of the pill, sent by a thread of their own: the mouse is read inside the system's
+    /// input hook, which must return at once (Windows unplugs a hook that is slow to answer).
+    outbox: Mutex<Option<std::sync::mpsc::Sender<Value>>>,
     /// Counts the messages shown, so that an old timer does not hide a newer message.
     generation: AtomicU64,
 }
@@ -59,6 +62,7 @@ impl Default for Pill {
                 last_level: Instant::now(),
             }),
             generation: AtomicU64::new(0),
+            outbox: Mutex::new(None),
         }
     }
 }
@@ -81,6 +85,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
     window.set_ignore_cursor_events(true)?;
     crate::glass::prepare_pill(&window);
+    let (outbox, pointer_events) = std::sync::mpsc::channel::<Value>();
+    *lock(&crate::state::plume(app).pill.outbox) = Some(outbox);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        for payload in pointer_events {
+            let _ = handle.emit_to(LABEL, "pill_pointer", payload);
+        }
+    });
     place(app);
     Ok(())
 }
@@ -235,7 +247,9 @@ impl Pill {
         let after = (inner.hover.clone(), inner.pressed.clone());
         drop(inner);
         if before != after {
-            let _ = plume.app.emit_to(LABEL, "pill_pointer", json!({ "hover": after.0, "pressed": after.1 }));
+            if let Some(outbox) = lock(&self.outbox).as_ref() {
+                let _ = outbox.send(json!({ "hover": after.0, "pressed": after.1 }));
+            }
         }
         if let Some(action) = action {
             plume.send(Msg::Pill(action));

@@ -150,6 +150,8 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .title("Plume")
         .inner_size(940.0, 660.0)
         .min_inner_size(820.0, 560.0)
+        // Started hidden (at login), the window must not take the keyboard from the app in front.
+        .focused(visible)
         .visible(visible);
     // On macOS the title bar melts into the window; the page keeps the top 32 points for the window buttons.
     #[cfg(target_os = "macos")]

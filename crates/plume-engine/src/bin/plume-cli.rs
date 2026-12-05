@@ -88,6 +88,7 @@ fn main() {
             println!("{text}");
             eprintln!("{:.1}s of audio in {:.2}s ({} threads)", timing.audio_seconds, timing.seconds, engine.threads());
             eprintln!("{}", plume_engine::whisper::system_info());
+            engine.print_timings();
         }
         Some("bench") => {
             let dir = args.positional.get(1).unwrap_or_else(|| fail("bench <folder>"));

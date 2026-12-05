@@ -58,7 +58,6 @@ pub struct Timing {
 pub struct WhisperEngine {
     // Declared before `context`: the state must be freed first.
     state: Mutex<WhisperState>,
-    #[allow(dead_code)]
     context: WhisperContext,
     vad_model: Option<PathBuf>,
     threads: usize,
@@ -102,6 +101,12 @@ impl WhisperEngine {
 
     pub fn threads(&self) -> usize {
         self.threads
+    }
+
+    /// Makes whisper.cpp print where it spent its time since the model was loaded (mel, encoder, decoder).
+    /// Only visible with `PLUME_WHISPER_LOG` set, which leaves whisper.cpp's own output on the terminal.
+    pub fn print_timings(&self) {
+        self.context.print_timings();
     }
 
     /// Transcribes 16 kHz mono samples. `language` is a Whisper code ("fr", "en"…) or "auto".
@@ -212,7 +217,12 @@ pub fn system_info() -> String {
 /// whisper.cpp prints its loading report on stderr: route it to the `log` crate instead, once.
 fn quiet_logs() {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(whisper_rs::install_logging_hooks);
+    ONCE.call_once(|| {
+        // `PLUME_WHISPER_LOG`: keep whisper.cpp's own output (model, back end, timings), to diagnose a slow machine.
+        if std::env::var_os("PLUME_WHISPER_LOG").is_none() {
+            whisper_rs::install_logging_hooks();
+        }
+    });
 }
 
 /// Number of fast cores. Whisper slows down when its threads land on efficiency cores, so a MacBook Air

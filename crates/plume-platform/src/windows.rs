@@ -16,21 +16,24 @@ use windows::Win32::System::DataExchange::{
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentThread, GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, SetThreadPriority, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, THREAD_PRIORITY_TIME_CRITICAL,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern, IUIAutomationTextPattern2,
     IUIAutomationTextRange, IUIAutomationValuePattern, TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
+    GetAsyncKeyState, GetLastInputInfo, SendInput, INPUT, INPUT_0, LASTINPUTINFO, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
     VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU,
     VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowTextW,
-    GetWindowThreadProcessId, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, HHOOK, WM_TIMER,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -105,30 +108,36 @@ impl InputListener {
         let thread = std::thread::Builder::new()
             .name("plume-input".into())
             .spawn(move || unsafe {
-                // Low-level hooks are called on the thread that installed them, which must pump messages.
-                let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0);
-                let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);
-                let (keyboard, mouse) = match (keyboard, mouse) {
-                    (Ok(k), Ok(m)) => (k, m),
-                    (k, m) => {
-                        if let Ok(k) = k {
-                            let _ = UnhookWindowsHookEx(k);
-                        }
-                        if let Ok(m) = m {
-                            let _ = UnhookWindowsHookEx(m);
-                        }
-                        let _ = ready_tx.send(Err("the keyboard hook could not be installed".into()));
-                        return;
-                    }
+                // Low-level hooks are called on the thread that installed them, which must pump messages and
+                // answer fast: Windows silently unplugs a hook whose thread is slow. The thread therefore runs
+                // above the transcription threads, and checks every few seconds that it still hears the keyboard.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+                let Some(mut hooks) = install_hooks() else {
+                    let _ = ready_tx.send(Err("the keyboard hook could not be installed".into()));
+                    return;
                 };
+                LAST_EVENT.store(GetTickCount(), Ordering::Relaxed);
+                let timer = SetTimer(None, 0, 3000, None);
                 let _ = ready_tx.send(Ok(GetCurrentThreadId()));
                 let mut message = MSG::default();
                 while GetMessageW(&mut message, None, 0, 0).as_bool() {
+                    if message.message == WM_TIMER {
+                        if hook_went_deaf() {
+                            log::warn!("the keyboard hook stopped receiving events: installed again");
+                            remove_hooks(hooks);
+                            match install_hooks() {
+                                Some(again) => hooks = again,
+                                None => break,
+                            }
+                            LAST_EVENT.store(GetTickCount(), Ordering::Relaxed);
+                        }
+                        continue;
+                    }
                     let _ = TranslateMessage(&message);
                     DispatchMessageW(&message);
                 }
-                let _ = UnhookWindowsHookEx(keyboard);
-                let _ = UnhookWindowsHookEx(mouse);
+                let _ = KillTimer(None, timer);
+                remove_hooks(hooks);
             })
             .map_err(|e| PlatformError::Other(e.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
@@ -164,6 +173,35 @@ impl Drop for InputListener {
         }
         *HOOKED.lock().unwrap_or_else(|p| p.into_inner()) = None;
     }
+}
+
+/// Tick of the last event either hook received.
+static LAST_EVENT: AtomicU32 = AtomicU32::new(0);
+
+unsafe fn install_hooks() -> Option<(HHOOK, HHOOK)> {
+    let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0).ok()?;
+    match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0) {
+        Ok(mouse) => Some((keyboard, mouse)),
+        Err(_) => {
+            let _ = UnhookWindowsHookEx(keyboard);
+            None
+        }
+    }
+}
+
+unsafe fn remove_hooks(hooks: (HHOOK, HHOOK)) {
+    let _ = UnhookWindowsHookEx(hooks.0);
+    let _ = UnhookWindowsHookEx(hooks.1);
+}
+
+/// The system saw keyboard or mouse input more than two seconds after the last event the hooks received:
+/// Windows unplugged them (it does so, without a word, when a hook was slow to answer).
+unsafe fn hook_went_deaf() -> bool {
+    let mut last = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if !GetLastInputInfo(&mut last).as_bool() {
+        return false;
+    }
+    last.dwTime.wrapping_sub(LAST_EVENT.load(Ordering::Relaxed)) as i32 > 2000
 }
 
 /// What one key event means. Pure: the hook feeds it and the tests too.
@@ -213,6 +251,7 @@ fn on_key(keys: &mut Keys, hotkey: Hotkey, vk: u16, down: bool) -> (Vec<InputEve
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    LAST_EVENT.store(GetTickCount(), Ordering::Relaxed);
     if code >= 0 {
         let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let message = wparam.0 as u32;
@@ -247,6 +286,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    LAST_EVENT.store(GetTickCount(), Ordering::Relaxed);
     if code >= 0 {
         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
         let (x, y) = (info.pt.x as f64, info.pt.y as f64);

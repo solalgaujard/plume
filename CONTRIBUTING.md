@@ -10,7 +10,8 @@ Thank you for helping. A few things make a change easy to accept.
 - **Text rules are per language and measured.** A new rule comes with examples that pass and, when it touches
   French, must leave the existing checks unchanged.
 - **The interface follows [docs/design.md](docs/design.md).** Look at it in both themes and at both window sizes
-  (`npm --prefix ui run shots` takes the screenshots).
+  (`npm --prefix ui run shots` takes the screenshots, `run motion` the animations frame by frame, `run probe` the
+  time a click takes to be painted).
 - **Say what you verified** in the pull request, and on which system. Windows reports are especially welcome:
   include the report from the Diagnostics page.
 - **Never commit real dictations**, names or recordings. Test data is invented.

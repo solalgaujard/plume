@@ -55,7 +55,7 @@ export function ToastView() {
       return;
     }
     setLeaving(true);
-    const t = window.setTimeout(() => setShown(null), 150);
+    const t = window.setTimeout(() => setShown(null), 140);
     return () => window.clearTimeout(t);
   }, [toast]);
 

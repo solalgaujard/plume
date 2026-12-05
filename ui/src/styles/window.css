@@ -124,7 +124,7 @@ html[data-glass='true'] .side-panel {
   line-height: 16px;
   color: var(--muted);
   text-align: left;
-  transition: transform var(--press) var(--ease-out), opacity var(--press) var(--ease-out);
+  transition: transform var(--release) var(--ease-out), opacity var(--release) var(--ease-out);
 }
 .side-icon {
   width: 20px;
@@ -142,9 +142,10 @@ html[data-glass='true'] .side-panel {
     color: var(--text);
   }
 }
-.side-row:active {
+.side-row:is(:active, [data-pressed]) {
   transform: scale(0.98);
   opacity: 0.75;
+  transition-duration: var(--press);
 }
 .side-row[aria-current='page'] {
   background: var(--selected);
@@ -174,7 +175,7 @@ html[data-glass='true'] .side-panel {
   align-items: center;
   height: 30px;
   border-radius: 8px;
-  transition: transform var(--press) var(--ease-out), opacity var(--press) var(--ease-out);
+  transition: transform var(--release) var(--ease-out), opacity var(--release) var(--ease-out);
 }
 .status-button {
   flex: 1;
@@ -205,10 +206,11 @@ html[data-glass='true'] .side-panel {
     color: var(--text);
   }
 }
-.status-button:active,
-.theme-button:active {
+.status-button:is(:active, [data-pressed]),
+.theme-button:is(:active, [data-pressed]) {
   transform: scale(0.98);
   opacity: 0.75;
+  transition-duration: var(--press);
 }
 
 /* ─── Detail ──────────────────────────────────────────────────────────────────────────────────────────────── */

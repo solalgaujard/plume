@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { HistoryEntry } from '../backend/contract';
 import { call } from '../app/store';
 import { ActionButton, Button, IconButton, LinkButton } from '../components/Button';
@@ -10,8 +10,9 @@ import { aiDiscarded, appLabel, editorHeight, isLong, kind, words } from '../lib
 interface Props {
   e: HistoryEntry;
   expanded: boolean;
-  setExpanded: (on: boolean) => void;
-  onDelete?: () => void;
+  /** Both take the id and keep the same identity from one render of the list to the next: see `memo` below. */
+  onExpand: (id: string, on: boolean) => void;
+  onDelete?: (id: string) => void;
   /** Screenshots: shown hovered, its copy button just confirmed (scenario « copie »). */
   hoverAtStart?: boolean;
   confirmedAtStart?: boolean;
@@ -21,8 +22,11 @@ interface Props {
 /**
  * A dictation in a list: its text, what to know about it, and its actions. Collapsed it fits in three lines; a click
  * opens it in full (selectable text, every action).
+ *
+ * Memoised: a history holds more than a thousand of them, and opening one must redraw one.
  */
-export function HistoryRow({ e, expanded, setExpanded, onDelete, hoverAtStart = false, confirmedAtStart = false, startEditing = false }: Props) {
+export const HistoryRow = memo(function HistoryRow({ e, expanded, onExpand, onDelete, hoverAtStart = false, confirmedAtStart = false, startEditing = false }: Props) {
+  const setExpanded = (on: boolean) => onExpand(e.id, on);
   const i18n = useI18n();
   const { t, lang } = i18n;
   const [showRaw, setShowRaw] = useState(false);
@@ -81,7 +85,7 @@ export function HistoryRow({ e, expanded, setExpanded, onDelete, hoverAtStart = 
               </Button>
             )}
             <span className="spacer" />
-            {onDelete && <Button kind="destructive" onClick={onDelete}>{t('history.delete')}</Button>}
+            {onDelete && <Button kind="destructive" onClick={() => onDelete(e.id)}>{t('history.delete')}</Button>}
             <IconButton icon="chevronUp" label={t('common.collapse')} size={11} onClick={() => setExpanded(false)} />
           </div>
         )}
@@ -148,4 +152,4 @@ export function HistoryRow({ e, expanded, setExpanded, onDelete, hoverAtStart = 
       )}
     </article>
   );
-}
+});

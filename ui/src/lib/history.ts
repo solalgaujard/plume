@@ -82,6 +82,21 @@ export function days(items: HistoryEntry[]): HistoryDay[] {
 }
 
 /**
+ * The first `limit` dictations of a grouped list, day by day: whole days first, then the start of the day the limit
+ * falls in. Each day keeps its own counts (they describe the day, not what is mounted).
+ */
+export function firstRows(grouped: HistoryDay[], limit: number): HistoryDay[] {
+  const out: HistoryDay[] = [];
+  let left = Math.max(0, limit);
+  for (const day of grouped) {
+    if (left <= 0) break;
+    out.push(day.entries.length <= left ? day : { ...day, entries: day.entries.slice(0, left) });
+    left -= day.entries.length;
+  }
+  return out;
+}
+
+/**
  * Height of the correction box: enough to read the text without scrolling, within 320 points.
  * (A line wraps every 72 characters, at 20 points per line.)
  */

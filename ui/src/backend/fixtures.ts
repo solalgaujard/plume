@@ -207,7 +207,7 @@ function courantReview(now: Date): ReviewState {
 
 // ─── extreme ────────────────────────────────────────────────────────────────────────────────────────────────
 
-function extremeHistory(now: Date): HistoryEntry[] {
+function extremeHistory(now: Date, rows: number): HistoryEntry[] {
   const long = Array.from({ length: 140 }, (_, i) => `Phrase numéro ${i + 1} d'une très longue dictée sur la campagne de fin d'année, les budgets et les photos du catalogue.`).join(' ');
   const unbreakable = 'anticonstitutionnellement'.repeat(4);
   const link = 'https://dashboard.example.com/projects/atlas/deployments/8273645182736?tab=logs&filter=errors';
@@ -225,8 +225,9 @@ function extremeHistory(now: Date): HistoryEntry[] {
     entry(now, 60 * 50, { app: '', raw: 'enregistrement repris', text: 'Enregistrement repris depuis le menu.', seconds: 310, latency: 0, engine: 'Retranscription' }),
     entry(now, 60 * 24 * 9, { app: 'Code', raw: 'une vieille dictée', text: "Une vieille dictée, d'il y a neuf jours.", seconds: 3, latency: 0.4, style: 'code' }),
   ];
-  for (let i = 0; i < 400; i++) {
-    list.push(entry(now, 60 * 24 * 10 + i * 37, { app: i % 3 === 0 ? 'Google Chrome' : 'Code', raw: `dictée de remplissage ${i}`, text: `Dictée de remplissage numéro ${i}, pour voir une longue liste défiler.`, seconds: 4 + (i % 9), latency: 0.4 + (i % 5) / 10, style: 'code' }));
+  const filler = 'pour voir une longue liste défiler, avec des dictées de une à cinq lignes comme dans un vrai historique';
+  for (let i = 0; i < rows; i++) {
+    list.push(entry(now, 60 * 24 * 10 + i * 37, { app: i % 3 === 0 ? 'Google Chrome' : 'Code', raw: `dictée de remplissage ${i}`, text: `Dictée de remplissage numéro ${i}, ${Array.from({ length: 1 + (i % 5) }, () => filler).join(', ')}.`, seconds: 4 + (i % 9), latency: 0.4 + (i % 5) / 10, style: 'code' }));
   }
   return list;
 }
@@ -286,7 +287,7 @@ export function todayOf(items: HistoryEntry[], now: Date): LifetimeStats {
   return lifetime(items.filter((e) => new Date(e.date).getTime() >= start));
 }
 
-export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | 'windows'; glass: boolean; missing: boolean }): AppState {
+export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | 'windows'; glass: boolean; missing: boolean; rows?: number }): AppState {
   seq = 0;
   const { now } = opts;
   const sys = system(opts.platform, opts.glass);
@@ -297,7 +298,7 @@ export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | '
   switch (set) {
     case 'extreme':
       settings = extremeSettings();
-      history = extremeHistory(now);
+      history = extremeHistory(now, opts.rows ?? 400);
       review = extremeReview(now);
       total = lifetime(history);
       break;

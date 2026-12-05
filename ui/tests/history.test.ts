@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from '../src/backend/contract';
-import { aiDiscarded, appLabel, days, editorHeight, filter, isLong, kind, namesApp, words } from '../src/lib/history';
+import { aiDiscarded, appLabel, days, editorHeight, filter, firstRows, isLong, kind, namesApp, words } from '../src/lib/history';
 
 const at = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const e = (over: Partial<HistoryEntry>): HistoryEntry => ({
@@ -47,6 +47,29 @@ describe('history presentation (HistoryQuery, HistoryLayout)', () => {
     expect(d[0]!.counted).toBe(1);
     expect(d[0]!.words).toBe(3);
     expect(d[1]!.words).toBe(2);
+  });
+
+  it('mounts the first dictations day by day, cutting the day the limit falls in and keeping its counts', () => {
+    const items = [
+      e({ date: at(new Date(2026, 11, 4, 12)), text: 'un deux trois' }),
+      e({ date: at(new Date(2026, 11, 4, 9)), text: 'quatre' }),
+      e({ date: at(new Date(2026, 11, 3, 22)), text: 'cinq six' }),
+      e({ date: at(new Date(2026, 11, 3, 21)), text: 'sept' }),
+      e({ date: at(new Date(2026, 11, 2, 8)), text: 'huit' }),
+    ];
+    const d = days(items);
+    const ids = (list: typeof d) => list.flatMap((x) => x.entries.map((y) => y.id));
+    expect(firstRows(d, 0)).toEqual([]);
+    expect(ids(firstRows(d, 2))).toEqual(items.slice(0, 2).map((x) => x.id));
+    const three = firstRows(d, 3);
+    expect(ids(three)).toEqual(items.slice(0, 3).map((x) => x.id));
+    expect(three[1]!.entries).toHaveLength(1);
+    expect(three[1]!.counted).toBe(2);
+    expect(three[1]!.words).toBe(3);
+    // Whole days are passed as they are: a memoised list does not see them change.
+    expect(three[0]).toBe(d[0]);
+    expect(firstRows(d, 99)).toEqual(d);
+    expect(d[1]!.entries).toHaveLength(2);
   });
 
   it('names the app only at the top and when it changes', () => {

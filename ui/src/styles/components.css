@@ -1,6 +1,7 @@
 /* ─── Buttons ─────────────────────────────────────────────────────────────────────────────────────────────── */
 
-/* Hover is immediate and barely visible; press is seen (0.97 in 120 ms); nothing moves. */
+/* Hover is immediate and barely visible; press is seen (0.97 in 120 ms); nothing moves.
+   `[data-pressed]` is set by lib/press.ts: it holds the press long enough to be seen, even for a tap. */
 .btn {
   display: inline-flex;
   align-items: center;
@@ -14,10 +15,11 @@
   line-height: 15px;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: transform var(--press) var(--ease-out);
+  transition: transform var(--release) var(--ease-out);
 }
-.btn:active:not(:disabled) {
+.btn:is(:active, [data-pressed]):not(:disabled) {
   transform: scale(0.97);
+  transition-duration: var(--press);
 }
 .btn:disabled {
   opacity: 0.4;
@@ -78,45 +80,73 @@
     text-underline-offset: 2px;
   }
 }
-.link:active {
+.link {
+  transition: opacity var(--release) var(--ease-out);
+}
+.link:is(:active, [data-pressed]) {
   opacity: 0.6;
+  transition-duration: 0ms;
 }
 
-/* Action button: both labels share one cell, so the width never changes; the done state is saffron. */
+/* Two icons in one cell, one shown at a time (SF Symbols' « replace »): the one that leaves shrinks and blurs out
+   fast, the one that arrives springs in just behind it. A check also draws its stroke. */
+.swap {
+  display: inline-grid;
+  place-items: center;
+}
+.swap > .icon {
+  grid-area: 1 / 1;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out), filter 140ms var(--ease-out);
+}
+.swap > .swap-b,
+.swap[data-on] > .swap-a {
+  opacity: 0;
+  transform: scale(0.5);
+  filter: blur(2px);
+}
+.swap[data-on] > .swap-b,
+.swap:not([data-on]) > .swap-a {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition: opacity 120ms var(--ease-out) 30ms, transform var(--spring-time) var(--spring) 30ms, filter 160ms var(--ease-out) 30ms;
+}
+.icon-draw {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 0;
+}
+.swap > .swap-b .icon-draw {
+  stroke-dashoffset: 1;
+  transition: stroke-dashoffset 0ms linear 140ms;
+}
+.swap[data-on] > .swap-b .icon-draw {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 240ms var(--ease-out) 40ms;
+}
+
+/* Action button: both labels share one cell, so the width never changes; the done state is saffron. The two labels
+   cross through a slight blur, which makes one word turn into the other instead of two words overlapping. */
+.action {
+  transition: transform var(--release) var(--ease-out), color 150ms var(--ease-out);
+}
 .action-label {
   display: inline-grid;
 }
 .action-label > span {
   grid-area: 1 / 1;
-  transition: opacity 150ms var(--ease-out);
+  transition: opacity 150ms var(--ease-out), filter 150ms var(--ease-out);
 }
 .action-label-b,
 .action.is-done .action-label-a {
   opacity: 0;
+  filter: blur(2px);
 }
 .action.is-done .action-label-b {
   opacity: 1;
+  filter: none;
 }
 .action-icon {
-  display: inline-grid;
   width: 14px;
-  place-items: center;
-}
-.action-icon > .icon {
-  grid-area: 1 / 1;
-  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
-}
-.action-icon-b {
-  opacity: 0;
-  transform: scale(0.6);
-}
-.action.is-done .action-icon-a {
-  opacity: 0;
-  transform: scale(0.6);
-}
-.action.is-done .action-icon-b {
-  opacity: 1;
-  transform: none;
 }
 .action.is-done {
   color: var(--accent);
@@ -238,10 +268,13 @@
 .switch[aria-checked='true'] .switch-knob {
   transform: translateX(12px);
 }
-.switch:active .switch-knob {
+.switch-knob {
+  transition: transform 160ms var(--ease-out), width 160ms var(--ease-out);
+}
+.switch:is(:active, [data-pressed]) .switch-knob {
   width: 29px;
 }
-.switch[aria-checked='true']:active .switch-knob {
+.switch[aria-checked='true']:is(:active, [data-pressed]) .switch-knob {
   transform: translateX(9px);
 }
 .switch:disabled {
@@ -288,10 +321,10 @@
 .segment[aria-checked='true'] {
   background: var(--control-selected);
 }
-.segment:active {
+.segment:is(:active, [data-pressed]) {
   background: rgb(var(--text-rgb) / 0.1);
 }
-.segment[aria-checked='true']:active {
+.segment[aria-checked='true']:is(:active, [data-pressed]) {
   background: var(--control-selected);
 }
 
@@ -586,15 +619,20 @@
   background: var(--night);
   box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 6px 28px rgb(0 0 0 / 0.2);
   pointer-events: auto;
-  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+  /* It rises six points out of a slight blur, and leaves faster than it came: the answer to a gesture is quick,
+     its dismissal is quicker. Transitions, not keyframes: a second message can replace the first mid-way. */
+  transform-origin: 50% 100%;
+  transition: opacity 220ms var(--ease-out), transform 260ms var(--ease-out), filter 220ms var(--ease-out);
   @starting-style {
     opacity: 0;
-    transform: translateY(6px);
+    transform: translateY(6px) scale(0.97);
+    filter: blur(3px);
   }
 }
 .toast.is-leaving {
   opacity: 0;
-  transform: translateY(6px);
+  transform: translateY(4px) scale(0.98);
+  transition-duration: 140ms;
 }
 .toast-text {
   font-size: var(--size-label);
@@ -611,6 +649,10 @@
   color: var(--saffron);
   white-space: nowrap;
 }
-.toast-action:active {
-  opacity: 0.7;
+.toast-action {
+  transition: opacity var(--release) var(--ease-out);
+}
+.toast-action:is(:active, [data-pressed]) {
+  opacity: 0.6;
+  transition-duration: 0ms;
 }

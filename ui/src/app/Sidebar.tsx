@@ -1,7 +1,7 @@
 import type { Page } from '../backend/contract';
 import { useI18n, type MessageKey } from '../i18n';
 import { toggledAppearance } from '../lib/settings';
-import { Icon, type IconName } from '../components/Icon';
+import { Icon, IconSwap, type IconName } from '../components/Icon';
 import { StatusDot } from '../components/Bits';
 import { updateSettings, useApp } from './store';
 import { hotkeyShort, isReady } from './derived';
@@ -103,7 +103,7 @@ export function Sidebar({ page, go, systemDark }: { page: Page; go: (p: Page) =>
             aria-label={themeLabel}
             onClick={() => updateSettings({ appearance: toggledAppearance(settings.appearance, systemDark) })}
           >
-            <Icon name={dark ? 'sun' : 'moon'} size={16} />
+            <IconSwap a="moon" b="sun" on={dark} size={16} />
           </button>
         </div>
       </div>

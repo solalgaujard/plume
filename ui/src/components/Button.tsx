@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ButtonHTMLAttributes } from 'react';
-import { Icon, type IconName } from './Icon';
+import { Icon, IconSwap, type IconName } from './Icon';
 import { announce } from './Announcer';
 
 export type ButtonKind = 'primary' | 'secondary' | 'quiet' | 'destructive';
@@ -37,22 +37,41 @@ interface ActionProps {
   onAction: () => boolean | void | Promise<boolean | void>;
 }
 
+/** How long the confirmation stays, then how long the button takes to come back to rest (`is-settling`). */
+export const CONFIRM_MS = 1600;
+export const SETTLE_MS = 220;
+
 /**
- * A button that shows it did its action: the icon becomes a check, the label turns to « Copié » for a moment.
- * Its width does not change between the two states, and screen readers hear the confirmation.
+ * A button that shows it did its action: the icon becomes a check that draws itself, the label turns to « Copié »
+ * for a moment. Its width does not change between the two states, and screen readers hear the confirmation.
+ * The confirmation shows at the click, not at the answer: copying does not fail, and waiting for the app to say so
+ * would put a delay between the finger and the check. An action that does fail takes the confirmation back.
  */
 export function ActionButton({ title, done, icon, kind = 'secondary', iconOnly = false, disabled, help, confirmedAtStart = false, className, onAction }: ActionProps) {
-  const [confirmed, setConfirmed] = useState(confirmedAtStart);
+  const [phase, setPhase] = useState<'rest' | 'done' | 'settling'>(confirmedAtStart ? 'done' : 'rest');
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const confirmed = phase === 'done';
 
   const run = async () => {
-    const ok = await onAction();
-    if (ok === false) return;
-    setConfirmed(true);
+    window.clearTimeout(timer.current);
+    setPhase('done');
+    let ok: boolean | void;
+    try {
+      ok = await onAction();
+    } catch {
+      ok = false;
+    }
+    if (ok === false) {
+      setPhase('rest');
+      return;
+    }
     announce(done);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setConfirmed(false), 1600);
+    timer.current = window.setTimeout(() => {
+      setPhase('settling');
+      timer.current = window.setTimeout(() => setPhase('rest'), SETTLE_MS);
+    }, CONFIRM_MS);
   };
 
   const label = confirmed ? done : title;
@@ -61,17 +80,12 @@ export function ActionButton({ title, done, icon, kind = 'secondary', iconOnly =
       kind={kind}
       compact={iconOnly}
       disabled={disabled}
-      className={['action', confirmed && 'is-done', className].filter(Boolean).join(' ')}
+      className={['action', confirmed && 'is-done', phase === 'settling' && 'is-settling', className].filter(Boolean).join(' ')}
       onClick={run}
       title={iconOnly ? label : help}
       aria-label={iconOnly ? label : undefined}
     >
-      {icon && (
-        <span className="action-icon">
-          <Icon name={icon} size={13} className="action-icon-a" />
-          <Icon name="check" size={12} className="action-icon-b" />
-        </span>
-      )}
+      {icon && <IconSwap a={icon} b="check" on={confirmed} size={13} sizeB={12} className="action-icon" />}
       {!iconOnly && (
         <span className="action-label">
           <span className="action-label-a">{title}</span>

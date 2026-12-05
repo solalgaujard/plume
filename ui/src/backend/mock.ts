@@ -28,7 +28,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function createMock(): Backend {
   const now = new Date();
-  const state: AppState = makeState(dev.data, { now, platform: dev.platform, glass: dev.glass, missing: dev.scenario === 'installation' });
+  const state: AppState = makeState(dev.data, { now, platform: dev.platform, glass: dev.glass, missing: dev.scenario === 'installation', rows: dev.rows });
   if (dev.lang) state.settings.interfaceLanguage = dev.lang;
   const bus = new Emitter();
   const emit = <K extends keyof Events>(name: K, payload: Events[K]) => bus.emit(name, payload);

@@ -123,7 +123,8 @@ export function Icon({ name, size = 16, fill = false, className, style }: Props)
     case 'updown':
       return <svg {...common} strokeWidth={1.8}><path d="m6.5 7.6 3.5-3.4 3.5 3.4M6.5 12.4l3.5 3.4 3.5-3.4" /></svg>;
     case 'check':
-      return <svg {...common} strokeWidth={2.2}><path d="m4.5 10.4 3.6 3.6 7.4-8" /></svg>;
+      // pathLength 1: the styles can draw the stroke from its first point to its last (`.icon-draw`).
+      return <svg {...common} strokeWidth={2.2}><path className="icon-draw" pathLength={1} d="m4.5 10.4 3.6 3.6 7.4-8" /></svg>;
     case 'checkCircle':
       return cut(<circle cx="10" cy="10" r="8" stroke="none" />, <path d="m6.4 10.2 2.5 2.5 4.8-5.2" fill="none" strokeWidth="1.8" />);
     case 'circle':
@@ -143,4 +144,17 @@ export function Icon({ name, size = 16, fill = false, className, style }: Props)
     case 'download':
       return <svg {...common}><path d="M10 3.5v9M6.2 9 10 12.8 13.8 9M4 16.5h12" /></svg>;
   }
+}
+
+/**
+ * Two icons in one place, one shown at a time: the second takes over when `on` is true (SF Symbols' « replace »).
+ * The cell keeps the size of the larger one, so nothing around it moves.
+ */
+export function IconSwap({ a, b, on, size = 16, sizeB = size, className }: { a: IconName; b: IconName; on: boolean; size?: number; sizeB?: number; className?: string }) {
+  return (
+    <span className={['swap', className].filter(Boolean).join(' ')} data-on={on ? '' : undefined}>
+      <Icon name={a} size={size} className="swap-a" />
+      <Icon name={b} size={sizeB} className="swap-b" />
+    </span>
+  );
 }

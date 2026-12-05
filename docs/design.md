@@ -19,9 +19,29 @@ interface Plume's own rather than a template. The values live in `ui/src/styles/
 - **Bodoni is the signature.** Bodoni Moda italic is used for the wordmark and the headline of the home page.
   Everything else is the system font.
 - **Hover is immediate and barely visible, press is felt.** Hover is a 4 % veil with no transition; a press
-  scales to 0.97 in 120 ms. Nothing moves around.
+  scales to 0.97 in 120 ms. Nothing moves around (see Motion).
 - **Every action answers.** A button that does something says so ("Copied", "Added"); every removal can be undone
   for six seconds.
+
+## Motion
+
+What moves, and what does not, follows how often it is seen.
+
+- **A change of page does not animate.** It happens dozens of times a day: the new page is there on the next frame.
+  What makes that true is speed, not a transition: a click must be painted within 100 ms, the limit under which an answer feels
+  immediate, whatever the size of the history (`npm --prefix ui run probe` measures it with 1 200 dictations; the history only mounts the dictations
+  near the screen).
+- **A press is always seen.** Buttons scale to 0.97 in 120 ms and come back in 200 ms. A tap on a trackpad is over
+  in one frame, so the press is held for at least 110 ms (`ui/src/lib/press.ts`). Keyboard actions do not animate.
+- **A confirmation is drawn.** On "Copy", the icon shrinks and blurs out in 140 ms and a check springs in behind
+  it while its stroke draws itself; the label crosses to "Copied" through a slight blur; the width never changes.
+  It shows at the click, not when the app answers.
+- **What arrives is slower than what leaves.** The message at the bottom rises 6 px out of a blur in 260 ms and
+  leaves in 140 ms.
+- **Transitions, not keyframes,** for anything a second click can interrupt; only `transform`, `opacity` and
+  `filter` move. With "reduce motion" on, states change without movement.
+- **Same on both engines.** `npm --prefix ui run motion` photographs each animation frame by frame in WebKit (the
+  Mac's engine) and Chromium (Windows's), side by side.
 
 ## The pill
 

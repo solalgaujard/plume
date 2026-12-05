@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { KeyToken, Page } from '../backend/contract';
 import { call, useApp } from '../app/store';
 import { hotkeyOption, hotkeyShort, isReady, transcriptionText } from '../app/derived';
@@ -22,6 +22,11 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
   const history = useApp((s) => s.history);
   const stats = useApp((s) => s.stats);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const toggle = useCallback((id: string, on: boolean) => setExpanded((s) => {
+    const n = new Set(s);
+    if (on) n.add(id); else n.delete(id);
+    return n;
+  }), []);
 
   const ready = isReady(status, system);
   const key = hotkeyShort(system, settings.hotkey, i18n);
@@ -106,8 +111,7 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
           <Rule />
           <div className="recent-list">
             {recent.map((e) => (
-              <HistoryRow key={e.id} e={e} expanded={expanded.has(e.id)}
-                setExpanded={(on) => setExpanded((s) => { const n = new Set(s); if (on) n.add(e.id); else n.delete(e.id); return n; })} />
+              <HistoryRow key={e.id} e={e} expanded={expanded.has(e.id)} onExpand={toggle} />
             ))}
           </div>
         </section>

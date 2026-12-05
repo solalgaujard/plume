@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { call, onNavigate, removeLocally, useApp } from '../app/store';
 import { Button } from '../components/Button';
 import { SearchField } from '../components/Controls';
@@ -10,8 +10,12 @@ import { showToast } from '../components/Toast';
 import { scenario } from '../dev/options';
 import { useI18n } from '../i18n';
 import * as F from '../lib/formats';
-import { days, filter } from '../lib/history';
+import { days, filter, firstRows } from '../lib/history';
 import { HistoryRow } from './HistoryRow';
+
+/** Dictations mounted when the page opens, and added each time the end of the list comes near. */
+const FIRST_ROWS = 40;
+const MORE_ROWS = 40;
 
 export function HistoryPage() {
   const { t, lang } = useI18n();
@@ -33,6 +37,30 @@ export function HistoryPage() {
 
   const shown = useMemo(() => filter(items, search, cancelledOnly), [items, search, cancelledOnly]);
   const grouped = useMemo(() => days(shown), [shown]);
+
+  // Only the dictations near the screen are mounted: the page opens in one frame whatever the length of the history,
+  // and the rest arrives well before the scroll gets there. Search and counts still cover the whole history.
+  const [limit, setLimit] = useState(FIRST_ROWS);
+  const scroller = useRef<HTMLDivElement>(null);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const visible = useMemo(() => firstRows(grouped, limit), [grouped, limit]);
+  const more = limit < shown.length;
+  useEffect(() => {
+    setLimit(FIRST_ROWS);
+    scroller.current?.scrollTo({ top: 0 });
+  }, [search, cancelledOnly]);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!more || !el || typeof IntersectionObserver === 'undefined') return;
+    // A new observer after each batch: it reports at once if the end is still near.
+    const io = new IntersectionObserver(
+      // As a transition: mounting the next batch never holds a frame of the scroll.
+      (entries) => entries.some((x) => x.isIntersecting) && startTransition(() => setLimit((n) => n + MORE_ROWS)),
+      { root: scroller.current, rootMargin: '1200px 0px' },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [more, limit]);
 
   // Cmd+F (Ctrl+F) focuses the search.
   useEffect(() => {
@@ -57,20 +85,24 @@ export function HistoryPage() {
     setEditAtOpen(last.id);
   }), [items]);
 
-  const toggle = (id: string, on: boolean) => setExpanded((s) => {
+  // Stable identities: the rows are memoised, and these two must not make every one of them draw again.
+  const toggle = useCallback((id: string, on: boolean) => setExpanded((s) => {
     const n = new Set(s);
     if (on) n.add(id); else n.delete(id);
     return n;
-  });
+  }), []);
 
-  const remove = async (id: string) => {
+  const latest = useRef({ items, t });
+  latest.current = { items, t };
+  const remove = useCallback(async (id: string) => {
+    const { items, t } = latest.current;
     const entry = items.find((e) => e.id === id);
     if (!entry) return;
     removeLocally(id);
     toggle(id, false);
     const { index } = await call('remove_dictation', { id });
     showToast(t('history.removed'), t('common.undo'), () => void call('restore_dictation', { entry, index }));
-  };
+  }, [toggle]);
 
   const total = items.length;
   const note = total === 0 ? t('history.noteEmpty')
@@ -105,8 +137,8 @@ export function HistoryPage() {
           </EmptyState>
         </div>
       ) : (
-        <div className="scroll history-scroll">
-          {grouped.map((day) => (
+        <div className="scroll history-scroll" ref={scroller}>
+          {visible.map((day) => (
             <section key={day.day} className="day" aria-label={F.dayTitle(lang, new Date(day.day))}>
               {/* The day title stays at the top while its dictations scroll: its name, its count on the right, a rule. */}
               <div className="day-head">
@@ -128,8 +160,8 @@ export function HistoryPage() {
                     key={e.id === editAtOpen ? `edit-${e.id}` : e.id}
                     e={e}
                     expanded={expanded.has(e.id)}
-                    setExpanded={(on) => toggle(e.id, on)}
-                    onDelete={() => void remove(e.id)}
+                    onExpand={toggle}
+                    onDelete={remove}
                     hoverAtStart={scenario('copie') && e.id === shown[0]?.id}
                     confirmedAtStart={scenario('copie')}
                     startEditing={e.id === editAtOpen}
@@ -138,6 +170,7 @@ export function HistoryPage() {
               </div>
             </section>
           ))}
+          {more && <div ref={sentinel} className="history-more" aria-hidden />}
         </div>
       )}
       <ConfirmDialog

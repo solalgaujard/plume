@@ -9,12 +9,14 @@ import { showToast } from '../components/Toast';
 import { scenario } from '../dev/options';
 import { useI18n, type MessageKey } from '../i18n';
 import * as F from '../lib/formats';
+import { useProgressive } from '../lib/progressive';
 import { PROMPT_SIZE, newId } from '../lib/settings';
 import { FixText } from './FixText';
 
 type Tab = 'words' | 'fixes';
 
 /** The dictionary: names Plume must know how to write, and what it mishears. */
+
 export function DictionaryPage() {
   const { t, lang } = useI18n();
   const vocabulary = useApp((s) => s.settings.vocabulary);
@@ -24,6 +26,7 @@ export function DictionaryPage() {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [problem, setProblem] = useState('');
+  const mounted = useProgressive();
 
   const addWord = () => {
     const w = word.trim();
@@ -105,7 +108,7 @@ export function DictionaryPage() {
           <Rule />
           {/* Words in columns, like the index of a notebook: thirty of them read at a glance. */}
           <ul className="word-grid">
-            {words.map((w) => (
+            {words.slice(0, mounted).map((w) => (
               <DictRow key={w} removeLabel={t('dict.remove', { word: w })} onRemove={() => removeWord(w)}>
                 <span className="word" title={w}>{w}</span>
               </DictRow>
@@ -124,7 +127,7 @@ export function DictionaryPage() {
         <div className="column scroll-column dict-list">
           <Rule />
           <ul>
-            {shown.map((f) => (
+            {shown.slice(0, mounted).map((f) => (
               <DictRow key={f.id} removeLabel={t('dict.removeFix', { from: f.from })} onRemove={() => removeFix(f)}>
                 <FixText from={f.from} to={f.to} strong={false} />
                 <span className="spacer" />

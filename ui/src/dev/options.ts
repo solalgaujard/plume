@@ -1,7 +1,7 @@
 /**
  * Options of the browser preview (mock engine only), read from the URL:
  *   ?data=courant|extreme|vide  &scenario=deplie|copie|edition|recherche|sans-resultat|corrections|essai|installation|message
- *   &page=home…  &platform=macos|windows  &glass=1  &lang=fr|en
+ *   &page=home…  &platform=macos|windows  &glass=1  &lang=fr|en  &rows=1200 (length of the `extreme` history)
  * The same names as the Swift snapshot (`Dictee --snapshot`), so both renders can be compared.
  */
 import type { Page } from '../backend/contract';
@@ -16,6 +16,8 @@ export interface DevOptions {
   platform: 'macos' | 'windows';
   glass: boolean;
   lang: 'fr' | 'en' | null;
+  /** Filler dictations in the `extreme` history: a real history holds more than a thousand. */
+  rows: number;
 }
 
 function read(): DevOptions {
@@ -28,6 +30,7 @@ function read(): DevOptions {
     platform: q.get('platform') === 'windows' ? 'windows' : 'macos',
     glass: q.get('glass') === '1',
     lang: q.get('lang') === 'en' ? 'en' : q.get('lang') === 'fr' ? 'fr' : null,
+    rows: Math.max(0, Math.min(20000, Number(q.get('rows')) || 400)),
   };
 }
 

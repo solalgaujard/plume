@@ -453,11 +453,20 @@
   gap: 6px;
   padding-top: 2px;
 }
+/* Copy on hover, there at once and gone at once, as the veil of the row. Once it has copied it stays until it has
+   said so, even if the pointer has moved on, then fades. Keyboard focus shows it too (:focus-visible, not
+   :focus-within: on Windows a clicked button keeps the focus, and the icon would stay on a row long left). */
 .hrow-copy {
   opacity: 0;
   pointer-events: none;
 }
-.hrow:not(.is-expanded):not(.is-cancelled):is(:hover, .is-hover, :focus-within) .hrow-copy {
+.hrow-copy.is-done {
+  opacity: 1;
+}
+.hrow-copy.is-settling {
+  transition: transform var(--release) var(--ease-out), color 150ms var(--ease-out), opacity 200ms var(--ease-out);
+}
+.hrow:not(.is-expanded):not(.is-cancelled):is(:hover, .is-hover, :has(:focus-visible)) .hrow-copy {
   opacity: 1;
   pointer-events: auto;
 }

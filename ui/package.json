@@ -8,7 +8,9 @@
     "build": "tsc --noEmit -p . && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "shots": "node scripts/shots.mjs"
+    "shots": "node scripts/shots.mjs",
+    "probe": "PROD=1 BUDGET=100 node scripts/probe-motion.mjs",
+    "motion": "node scripts/motion-sheet.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",

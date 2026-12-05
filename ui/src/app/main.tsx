@@ -7,8 +7,10 @@ import '../styles/components.css';
 import '../styles/window.css';
 import '../styles/pages.css';
 import { App } from './App';
+import { installPress } from '../lib/press';
 import { initStore } from './store';
 
+installPress();
 const backend = await loadBackend();
 await initStore(backend);
 // Fonts first: the wordmark and the home headline must not jump when Bodoni arrives.

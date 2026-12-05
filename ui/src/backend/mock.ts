@@ -179,7 +179,7 @@ export function mockBackend(): Backend {
 // ─── Pill ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * Mock of the pill window: `?phase=idle|hover|listening|handsfree|long|command|processing|message|longmessage|error`.
+ * Mock of the pill window: `?phase=idle|hover|listening|handsfree|long|crossing|command|processing|message|longmessage|error`.
  * While listening it sends a fake microphone level 30 times per second.
  */
 /** The pill mock can also emit events, so the browser preview can simulate the engine's mouse tracking. */
@@ -195,6 +195,8 @@ export function mockPillBackend(): MockPill {
     hover: { kind: 'idle' },
     listening: { kind: 'listening', handsFree: false, command: false, since: now },
     long: { kind: 'listening', handsFree: false, command: false, since: now - 84_000 },
+    // Crosses the 30 s mark two seconds after opening: the clock appears while the pill is already open.
+    crossing: { kind: 'listening', handsFree: false, command: false, since: now - 28_000 },
     handsfree: { kind: 'listening', handsFree: true, command: false, since: now },
     command: { kind: 'listening', handsFree: false, command: true, since: now },
     processing: { kind: 'processing', command: false },

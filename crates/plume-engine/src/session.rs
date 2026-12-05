@@ -270,11 +270,32 @@ pub fn transcribe(audio: &[f32], ctx: &DictationContext, previous: &str, transcr
     if audio.len() <= SAMPLE_RATE / 4 || chunker::peak(audio) <= 0.01 {
         return Some((String::new(), fallback_language));
     }
-    let prompt = whisper_prompt(&ctx.settings.vocabulary, previous);
     let audio = chunker::normalized(audio);
+    let (text, language) = attempt(&audio, ctx, &whisper_prompt(&ctx.settings.vocabulary, previous), transcriber)?;
+    // Whisper writes a pause as "...". Given as context to the next chunk, those dots make it answer with dots
+    // again, whatever is said: a text without a word is nothing audible, and never becomes a context.
+    if !has_words(&text) {
+        return Some((String::new(), language));
+    }
+    // A voice in the room during a pause, in another alphabet than the dictation (the level of a chunk where
+    // the person says nothing is raised, and what plays in the background comes to the front).
+    if spoken_language::foreign_script(&text, &ctx.settings.language) {
+        log::warn!("dictation {}: a chunk of {}s came back in another alphabet, left out", ctx.sid, audio.len() / SAMPLE_RATE);
+        return Some((String::new(), language));
+    }
+    Some((text, language))
+}
+
+/// A text with at least one letter or digit: not the dots Whisper writes for a pause.
+fn has_words(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+/// One chunk through Whisper, tried twice. `None` = failure.
+fn attempt(audio: &[f32], ctx: &DictationContext, prompt: &str, transcriber: &dyn Transcribe) -> Option<(String, String)> {
     for attempt in 1..=2 {
         let started = Instant::now();
-        match transcriber.transcribe(&audio, &ctx.settings.language, &prompt) {
+        match transcriber.transcribe(audio, &ctx.settings.language, prompt) {
             Ok((text, language)) => {
                 log::debug!(
                     "dictation {}: chunk of {}s transcribed in {:.2}s",
@@ -492,6 +513,73 @@ mod tests {
         assert_eq!(result.text, "");
         assert!(!result.failed);
         assert!(whisper.prompts.lock().unwrap().is_empty());
+    }
+
+    /// Behaves like Whisper without a voice detector: a quiet chunk comes back as dots, and so does any chunk
+    /// whose prompt ends with dots.
+    #[derive(Default)]
+    struct DottyWhisper {
+        prompts: Mutex<Vec<String>>,
+    }
+
+    impl Transcribe for DottyWhisper {
+        fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, String), EngineError> {
+            self.prompts.lock().unwrap().push(prompt.to_string());
+            let text = if chunker::rms(samples) < 0.05 || prompt.ends_with("...") {
+                "... ... ...".to_string()
+            } else {
+                format!("parole de {} secondes", samples.len() / SAMPLE_RATE)
+            };
+            Ok((text, language.to_string()))
+        }
+    }
+
+    /// Speech, then a pause of 22 s with the noise of a room (a faint hum, a click every second: too loud to
+    /// count as complete silence, quiet enough to be cut in), then speech again. One whole chunk falls in the pause.
+    fn speech_pause_speech() -> Vec<f32> {
+        let mut audio = speech(19, 0);
+        audio.extend((0..22 * SAMPLE_RATE).map(|i| if i % SAMPLE_RATE == 0 { 0.05 } else { 0.004 * ((i as f32) * 0.3).sin() }));
+        audio.extend(speech(13, 0));
+        audio
+    }
+
+    #[test]
+    fn a_pause_written_as_dots_does_not_swallow_what_is_said_after_it() {
+        let whisper = Arc::new(DottyWhisper::default());
+        let services = Services { transcriber: whisper.clone(), llms: Arc::new(ScriptedSource(ScriptedLlm::new(vec![]))) };
+        let session = DictationSession::new(context(|_| {}), services, None);
+        feed(&session, &speech_pause_speech());
+        let result = session.finish("");
+        assert_eq!(result.chunks, 3);
+        assert!(!result.raw.contains("..."), "{}", result.raw);
+        // Each chunk is read once: the one in the pause is not read again in search of words.
+        assert_eq!(whisper.prompts.lock().unwrap().len(), 3);
+        assert!(result.raw.starts_with("parole de") && result.raw.matches("parole de").count() >= 2, "the speech after the pause is kept: {}", result.raw);
+        assert!(whisper.prompts.lock().unwrap().iter().all(|p| !p.ends_with("...")), "dots are never given as context");
+    }
+
+    /// Answers in Japanese to a quiet chunk, as Whisper did with a video playing in the room during a pause.
+    struct RoomWhisper;
+
+    impl Transcribe for RoomWhisper {
+        fn transcribe(&self, samples: &[f32], language: &str, _: &str) -> Result<(String, String), EngineError> {
+            let text = if chunker::rms(samples) < 0.05 { "追いかけましょうか".to_string() } else { format!("parole de {} secondes", samples.len() / SAMPLE_RATE) };
+            Ok((text, language.to_string()))
+        }
+    }
+
+    #[test]
+    fn a_voice_in_the_room_in_another_alphabet_is_left_out() {
+        let dictate = |language: &str| {
+            let services = Services { transcriber: Arc::new(RoomWhisper), llms: Arc::new(ScriptedSource(ScriptedLlm::new(vec![]))) };
+            let session = DictationSession::new(context(|s| s.language = language.to_string()), services, None);
+            feed(&session, &speech_pause_speech());
+            session.finish("").raw
+        };
+        assert!(dictate("fr").is_ascii(), "{}", dictate("fr"));
+        assert_eq!(dictate("fr").matches("parole de").count(), 2);
+        // With automatic detection, Japanese may be what is dictated.
+        assert!(dictate("auto").contains("追いかけましょうか"));
     }
 
     #[test]

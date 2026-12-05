@@ -27,6 +27,7 @@ use plume_core::{Lang, Os};
 fn english_fillers_and_cues() {
     assert_eq!(tr::remove_fillers("Uhm, can you come?"), "Can you come?");
     assert_eq!(tr::remove_fillers("I think, um, yes."), "I think, yes.");
+    assert_eq!(tr::remove_fillers("C'est des dingueries quoi. Ehm... Bah ça dépend."), "C'est des dingueries quoi. Bah ça dépend.");
     // French words that contain the new filler are left alone (letters around it).
     assert_eq!(tr::remove_fillers("Le muhmm reste"), "Le muhmm reste");
     assert!(tr::needs_ai("send it tomorrow, scratch that, on Monday"));
@@ -101,6 +102,13 @@ fn labels_in_both_languages() {
     assert_eq!(Engine::ClaudeCode.short(Lang::En), "Claude (subscription)");
     assert_eq!(WhisperState::Downloading { percent: 42 }.text(Lang::En), "Downloading the transcription model: 42%");
     assert_eq!(spoken_language::label("fr+en", Lang::En), "French and English");
+    // A voice in the room in another alphabet is not the dictation.
+    assert!(spoken_language::foreign_script("追いかけましょうか", "fr"));
+    assert!(spoken_language::foreign_script("Спасибо за просмотр", "fr+en"));
+    assert!(!spoken_language::foreign_script("Ça dépend, c'est déjà très propre. Über, naïve, cœur.", "fr+en+de"));
+    assert!(!spoken_language::foreign_script("Le mot 東京 au milieu d'une phrase en français", "fr"));
+    assert!(!spoken_language::foreign_script("追いかけましょうか", "auto"));
+    assert!(!spoken_language::foreign_script("... 12", "fr"));
     assert_eq!(formats::count(113_707, Lang::En), "113,707");
     assert_eq!(formats::compact(1_240_000, Lang::En), "1.2\u{a0}million");
     assert_eq!(formats::plural(0, "dictation", "dictations", Lang::En), "0\u{a0}dictations");

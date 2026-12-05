@@ -117,6 +117,7 @@ Useful when working on the engine, without any window:
 
 ```sh
 cargo run --release -p plume-engine --bin plume-cli -- transcribe speech.wav --model ggml-base-q5_1.bin --lang en
+cargo run --release -p plume-engine --bin plume-cli -- dictate speech.wav --model … --vad …   # a whole dictation as the app runs it (cut at silences, chained)
 cargo run --release -p plume-engine --bin plume-cli -- bench folder-of-wav --model … --json out.json
 cargo run --release -p plume-engine --bin plume-cli -- fetch small models/     # download a model as the app does
 cargo run -p plume-platform --example probe -- 5      # what the platform layer sees on this machine

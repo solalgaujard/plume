@@ -25,9 +25,9 @@ static HALLUCINATIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 });
 
 static FILLER: LazyLock<Regex> = LazyLock::new(|| {
-    // `uhm` is new in Plume 2 (English).
+    // `uhm` is new in Plume 2 (English); `ehm`: how Whisper writes a hesitation in the middle of a pause.
     re::build(
-        &format!(r"(?<![\p{{L}}\p{{N}}])(?:euh+m?|heu+|euhm|hum+|hmm+|uh+m?|um+|erm)(?![\p{{L}}\p{{N}}])[,.…]*[{S}]*"),
+        &format!(r"(?<![\p{{L}}\p{{N}}])(?:euh+m?|heu+|euhm|ehm+|hum+|hmm+|uh+m?|um+|erm)(?![\p{{L}}\p{{N}}])[,.…]*[{S}]*"),
         true,
     )
     .expect("valid pattern")

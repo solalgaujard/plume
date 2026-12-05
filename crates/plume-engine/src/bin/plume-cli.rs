@@ -1,6 +1,10 @@
 //! Command-line bench of the engine, without any window.
 //!
 //!   plume-cli transcribe <file.wav> [--model <path>] [--vad <path>] [--lang fr] [--prompt "…"] [--fitted <min frames>] [--cpu] [--threads n]
+//!   plume-cli dictate <file.wav> --model <path> [--vad <path>] [--lang fr] [--vocabulary "a, b"] [--cpu]
+//!                                                              a whole dictation as the app runs it: cut at
+//!                                                              silences, each chunk given the end of the previous one
+//!   plume-cli segments <file.wav> --model <path> --vad <path>   where the voice detector hears speech, and how loud
 //!   plume-cli bench <folder of wav> --model <path> [--vad <path>] [--lang fr] [--fitted <min frames>] [--cpu] [--json out.json]
 //!   plume-cli speed --model <path> [--vad <path>] [--cpu]      the start-up speed test of the app, on this machine
 //!   plume-cli devices
@@ -8,8 +12,22 @@
 
 use std::path::{Path, PathBuf};
 
+use plume_core::lang::{Lang, Os};
+use plume_core::settings::{Engine, Settings, Style};
 use plume_engine::audio;
+use plume_engine::cleanup::LlmSource;
+use plume_engine::llm::Llm;
+use plume_engine::session::{DictationContext, DictationSession, Services};
 use plume_engine::whisper::{AudioContext, WhisperEngine, WhisperOptions};
+
+/// No AI behind the command line.
+struct NoLlm;
+
+impl LlmSource for NoLlm {
+    fn llm(&self, _: Engine, _: &Settings) -> Option<Box<dyn Llm>> {
+        None
+    }
+}
 
 struct Args {
     positional: Vec<String>,
@@ -18,6 +36,7 @@ struct Args {
     lang: String,
     prompt: String,
     json: Option<PathBuf>,
+    vocabulary: Vec<String>,
     options: WhisperOptions,
 }
 
@@ -29,6 +48,7 @@ fn parse() -> Args {
         lang: "fr".into(),
         prompt: String::new(),
         json: None,
+        vocabulary: Vec::new(),
         options: WhisperOptions::default(),
     };
     let mut it = std::env::args().skip(1);
@@ -39,6 +59,9 @@ fn parse() -> Args {
             "--lang" => args.lang = it.next().unwrap_or_default(),
             "--prompt" => args.prompt = it.next().unwrap_or_default(),
             "--json" => args.json = it.next().map(PathBuf::from),
+            "--vocabulary" => {
+                args.vocabulary = it.next().unwrap_or_default().split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
+            }
             "--threads" => args.options.threads = it.next().and_then(|v| v.parse().ok()),
             "--fitted" => {
                 let min_frames = it.next().and_then(|v| v.parse().ok()).unwrap_or(750);
@@ -114,6 +137,53 @@ fn main() {
             eprintln!("{}", plume_engine::whisper::system_info());
             engine.print_timings();
         }
+        Some("dictate") => {
+            let file = args.positional.get(1).unwrap_or_else(|| fail("dictate <file.wav>"));
+            let model = args.model.clone().unwrap_or_else(|| fail("--model <path> is required"));
+            let samples = audio::load_wav_16k(Path::new(file)).unwrap_or_else(|e| fail(&e.to_string()));
+            let transcriber = std::sync::Arc::new(plume_engine::transcriber::Transcriber::new());
+            transcriber.load(&model, args.vad.as_deref(), args.options.use_gpu).unwrap_or_else(|e| fail(&e.to_string()));
+            // The local rules only: what is checked here is the cutting and the chaining of the chunks.
+            let mut settings = Settings::defaults_for(Os::current());
+            settings.engine = Engine::Off;
+            settings.polish_engine = Engine::Off;
+            settings.language = args.lang.clone();
+            settings.vocabulary = args.vocabulary.clone();
+            let ctx = DictationContext {
+                settings,
+                style: Style::Neutral,
+                app_name: "plume-cli".into(),
+                app_id: String::new(),
+                command: false,
+                window_title: String::new(),
+                sid: "cli".into(),
+                interface: Lang::En,
+            };
+            let session = DictationSession::new(ctx, Services { transcriber: transcriber.clone(), llms: std::sync::Arc::new(NoLlm) }, None);
+            // Blocks of 10 ms, as a sound card delivers them.
+            for block in samples.chunks(160) {
+                session.append(block);
+            }
+            let result = session.finish("");
+            transcriber.unload();
+            println!("{}", result.raw);
+            eprintln!("{:.1}s of audio, {} chunks, failed {}", result.seconds, result.chunks, result.failed);
+            if result.failed {
+                std::process::exit(1);
+            }
+        }
+        Some("segments") => {
+            // Where the voice detector hears speech, and how loud: start, end (seconds), root mean square, peak.
+            let file = args.positional.get(1).unwrap_or_else(|| fail("segments <file.wav>"));
+            let engine = load(&args);
+            let samples = normalized(&audio::load_wav_16k(Path::new(file)).unwrap_or_else(|e| fail(&e.to_string())));
+            for (start, end) in engine.speech_segments(&samples).unwrap_or_else(|| fail("--vad <path> is required")) {
+                let at = |hundredths: f32| ((hundredths as usize) * 160).min(samples.len());
+                let part = &samples[at(start)..at(end)];
+                let peak = part.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                println!("{:.2}\t{:.2}\t{:.4}\t{:.4}", start / 100.0, end / 100.0, audio::rms(part), peak);
+            }
+        }
         Some("bench") => {
             let dir = args.positional.get(1).unwrap_or_else(|| fail("bench <folder>"));
             let engine = load(&args);
@@ -147,7 +217,7 @@ fn main() {
                 None => println!("{out}"),
             }
         }
-        _ => fail("usage: plume-cli transcribe|bench|speed|fetch|devices … (see the top of plume-cli.rs)"),
+        _ => fail("usage: plume-cli transcribe|dictate|segments|bench|speed|fetch|devices … (see the top of plume-cli.rs)"),
     }
 }
 

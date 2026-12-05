@@ -3,13 +3,17 @@
 //! The decoding parameters are the ones Plume was tuned with (`whisper-server -t 8 -nt --suppress-nst --vad`
 //! queried with `temperature=0`): greedy decoding, two candidates, every call independent. Continuity between
 //! chunks goes through the prompt, never through the model state.
+//!
+//! The voice detector runs here, before Whisper: whisper.cpp only applies its `vad` parameters in `whisper_full`,
+//! and whisper-rs calls `whisper_full_with_state`, where they are ignored.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use whisper_rs::{
-    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadParams,
+    FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext,
+    WhisperVadContextParams, WhisperVadParams,
 };
 
 use crate::EngineError;
@@ -59,7 +63,8 @@ pub struct WhisperEngine {
     // Declared before `context`: the state must be freed first.
     state: Mutex<WhisperState>,
     context: WhisperContext,
-    vad_model: Option<PathBuf>,
+    /// The voice detector (Silero). Whisper only ever hears what it keeps.
+    vad: Option<Mutex<WhisperVadContext>>,
     threads: usize,
     audio_context: AudioContext,
 }
@@ -82,18 +87,20 @@ impl WhisperEngine {
             .create_state()
             .map_err(|e| EngineError::Whisper(format!("the model state could not be created: {e}")))?;
         let threads = options.threads.unwrap_or_else(fast_cores);
+        let vad = vad_model.filter(|p| p.exists()).and_then(load_vad);
         log::info!(
-            "whisper loaded in {:.1}s (whisper.cpp {}, {} threads, gpu {}); {}",
+            "whisper loaded in {:.1}s (whisper.cpp {}, {} threads, gpu {}, voice detector {}); {}",
             started.elapsed().as_secs_f64(),
             whisper_rs::get_whisper_version(),
             threads,
             options.use_gpu,
+            if vad.is_some() { "on" } else { "off" },
             system_info()
         );
         Ok(Self {
             state: Mutex::new(state),
             context,
-            vad_model: vad_model.filter(|p| p.exists()).map(Path::to_path_buf),
+            vad,
             threads,
             audio_context: options.audio_context,
         })
@@ -117,6 +124,15 @@ impl WhisperEngine {
     /// Same, and also says which language Whisper used (the detected one when `language` is "auto").
     pub fn transcribe_detecting(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, Timing, String), EngineError> {
         let started = Instant::now();
+        let audio_seconds = samples.len() as f64 / SAMPLE_RATE as f64;
+        // Pauses and noise are taken out before Whisper: it writes a pause as "...", and a chunk that starts with
+        // one, after a context that ends with dots, comes back as dots only.
+        let speech = self.speech_only(samples);
+        let samples = speech.as_deref().unwrap_or(samples);
+        if samples.is_empty() {
+            let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64() };
+            return Ok((String::new(), timing, language.to_string()));
+        }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
         params.set_n_threads(self.threads as i32);
         params.set_print_realtime(false);
@@ -143,19 +159,6 @@ impl WhisperEngine {
         if !prompt.is_empty() {
             params.set_initial_prompt(prompt);
         }
-        if let Some(vad) = self.vad_model.as_deref().and_then(Path::to_str) {
-            let mut vad_params = WhisperVadParams::new();
-            vad_params.set_threshold(0.5);
-            vad_params.set_min_speech_duration(250);
-            vad_params.set_min_silence_duration(100);
-            vad_params.set_max_speech_duration(f32::MAX);
-            vad_params.set_speech_pad(30);
-            vad_params.set_samples_overlap(0.1);
-            params.set_vad_model_path(Some(vad));
-            params.set_vad_params(vad_params);
-            params.enable_vad(true);
-        }
-
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.full(params, samples).map_err(|e| EngineError::Whisper(format!("transcription failed: {e}")))?;
         let mut text = String::new();
@@ -164,10 +167,7 @@ impl WhisperEngine {
                 text.push_str(&part);
             }
         }
-        let timing = Timing {
-            audio_seconds: samples.len() as f64 / SAMPLE_RATE as f64,
-            seconds: started.elapsed().as_secs_f64(),
-        };
+        let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64() };
         let used = whisper_rs::get_lang_str(state.full_lang_id_from_state()).unwrap_or(language).to_string();
         Ok((text.trim().to_string(), timing, used))
     }
@@ -189,6 +189,25 @@ impl WhisperEngine {
         )
     }
 
+    /// The speech of this audio, as whisper.cpp's `whisper_full` prepares it with `--vad`: that step is skipped by
+    /// `whisper_full_with_state`, the call whisper-rs makes, so it is done here. Empty when nobody speaks; `None`
+    /// without a detector, or when it fails (the whole audio is then transcribed).
+    fn speech_only(&self, samples: &[f32]) -> Option<Vec<f32>> {
+        self.speech_segments(samples).map(|segments| keep_speech(samples, &segments))
+    }
+
+    /// Where the voice detector hears speech, in hundredths of a second. `None` without a detector or if it fails.
+    pub fn speech_segments(&self, samples: &[f32]) -> Option<Vec<(f32, f32)>> {
+        let mut vad = self.vad.as_ref()?.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match vad.segments_from_samples(vad_params(), samples) {
+            Ok(segments) => Some(segments.map(|s| (s.start, s.end)).collect()),
+            Err(error) => {
+                log::warn!("voice detector failed ({error}): the whole audio is transcribed");
+                None
+            }
+        }
+    }
+
     fn audio_ctx_for(&self, samples: usize) -> i32 {
         match self.audio_context {
             // 0 tells whisper.cpp to use the full window.
@@ -206,6 +225,61 @@ impl WhisperEngine {
             }
         }
     }
+}
+
+/// Pauses of half a second or more are taken out, with a fifth of a second kept on each side of the voice.
+/// Measured on 60 French dictations, some of them dictated with a series playing in the room:
+/// - whisper.cpp's own defaults (100 ms, 30 ms: what `whisper-server --vad` and Plume 1 ran with) also cut words
+///   said softly between two breaths ("je sais pas si" came out as "pas si");
+/// - at one second, a voice in the room during a pause stayed glued to the dictation and Whisper wrote it in
+///   French it made up;
+/// - at half a second, that voice is left out, and so are most stutters and written hesitations; the words
+///   dictated are kept. A threshold above 0.5 was not steady from one run to the next.
+fn vad_params() -> WhisperVadParams {
+    let mut params = WhisperVadParams::new();
+    params.set_threshold(0.5);
+    params.set_min_speech_duration(250);
+    params.set_min_silence_duration(500);
+    params.set_max_speech_duration(f32::MAX);
+    params.set_speech_pad(200);
+    params.set_samples_overlap(VAD_OVERLAP_SECONDS);
+    params
+}
+
+/// Each stretch of speech is kept a tenth of a second past its end, and followed by a tenth of a second of silence.
+const VAD_OVERLAP_SECONDS: f32 = 0.1;
+const VAD_GAP: usize = SAMPLE_RATE / 10;
+
+fn load_vad(model: &Path) -> Option<Mutex<WhisperVadContext>> {
+    // whisper.cpp's own defaults: four threads on the processor (the model is under a megabyte).
+    match WhisperVadContext::new(model.to_str()?, WhisperVadContextParams::default()) {
+        Ok(vad) => Some(Mutex::new(vad)),
+        Err(error) => {
+            log::warn!("the voice detector could not be loaded ({error}): pauses are sent to Whisper");
+            None
+        }
+    }
+}
+
+/// The stretches of speech put end to end, as `whisper_vad` of whisper.cpp does: every stretch but the last runs
+/// a little past its end and is followed by a short silence. `segments` are in hundredths of a second.
+fn keep_speech(samples: &[f32], segments: &[(f32, f32)]) -> Vec<f32> {
+    let Some(last_sample) = samples.len().checked_sub(1) else { return Vec::new() };
+    let at = |hundredths: f32| ((f64::from(hundredths) / 100.0 * SAMPLE_RATE as f64 + 0.5) as usize).min(last_sample);
+    let overlap = (VAD_OVERLAP_SECONDS * SAMPLE_RATE as f32) as usize;
+    let mut speech = Vec::new();
+    for (i, &(start, end)) in segments.iter().enumerate() {
+        let followed = i + 1 < segments.len();
+        let start = at(start);
+        let end = if followed { (at(end) + overlap).min(last_sample) } else { at(end) };
+        if end > start {
+            speech.extend_from_slice(&samples[start..end]);
+            if followed {
+                speech.resize(speech.len() + VAD_GAP, 0.0);
+            }
+        }
+    }
+    speech
 }
 
 /// What whisper.cpp was built with and found on this processor ("AVX2 = 1 | NEON = 0 …"). Without AVX2 on a
@@ -263,6 +337,28 @@ mod tests {
         assert_eq!(fitted(19.5), 1250);
         assert_eq!(fitted(24.5), 0); // close to 30 s: the full window
         assert_eq!(fitted(29.0), 0);
+    }
+
+    #[test]
+    fn only_the_speech_is_kept() {
+        // Ten seconds numbered by their sample, so that what is kept can be told apart.
+        let audio: Vec<f32> = (0..10 * SAMPLE_RATE).map(|i| i as f32).collect();
+        // Nobody speaks: nothing goes to Whisper.
+        assert!(keep_speech(&audio, &[]).is_empty());
+        // One stretch, from 1 s to 2.5 s: kept as it is.
+        let one = keep_speech(&audio, &[(100.0, 250.0)]);
+        assert_eq!(one.len(), 24_000);
+        assert_eq!((one[0], one[23_999]), (16_000.0, 39_999.0));
+        // Two stretches: the first runs a tenth of a second longer and is followed by a tenth of a second of silence.
+        let two = keep_speech(&audio, &[(100.0, 200.0), (700.0, 800.0)]);
+        assert_eq!(two.len(), 16_000 + 1_600 + 1_600 + 16_000);
+        assert_eq!(two[17_599], 33_599.0);
+        assert!(two[17_600..19_200].iter().all(|v| *v == 0.0));
+        assert_eq!((two[19_200], *two.last().unwrap()), (112_000.0, 127_999.0));
+        // A stretch that ends with the audio stays inside it.
+        let end = keep_speech(&audio, &[(900.0, 1000.0)]);
+        assert_eq!(end.len(), 15_999);
+        assert!(keep_speech(&[], &[(0.0, 100.0)]).is_empty());
     }
 
     #[test]

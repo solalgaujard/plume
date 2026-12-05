@@ -90,9 +90,23 @@ fn main() {
             .expect("Plume did not start");
         let started = std::time::Instant::now();
         let patience = Duration::from_secs(if first_launch { 600 } else { 90 });
-        while started.elapsed() < patience && !read_log().contains("whisper ready") {
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        // While Plume starts, nothing of its own may come in front of the app the person is writing in: no window,
+        // and no console flashing for a command it runs.
+        let mut intruders: Vec<String> = Vec::new();
+        let watch = |until_ready: bool, intruders: &mut Vec<String>| {
+            let until = std::time::Instant::now() + Duration::from_secs(3);
+            while (until_ready && started.elapsed() < patience && !read_log().contains("whisper ready")) || (!until_ready && std::time::Instant::now() < until) {
+                let front = front_app();
+                if !front.id.contains("notepad") && !intruders.contains(&front.id) {
+                    intruders.push(front.id);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        watch(true, &mut intruders);
+        // A little longer: the window loads its page just after the model is ready.
+        watch(false, &mut intruders);
+        check("nothing came in front of Notepad while Plume started", intruders.is_empty(), intruders.join(", "));
         if first_launch {
             check("Plume downloaded and verified its model", read_log().contains("model ready"), String::new());
         }

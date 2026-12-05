@@ -695,8 +695,19 @@ pub fn request_permission(kind: PermissionKind) {
 
 pub fn open_permission_settings(kind: PermissionKind) {
     if kind == PermissionKind::Microphone {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", "ms-settings:privacy-microphone"]).spawn();
+        let _ = hidden("cmd").args(["/C", "start", "", "ms-settings:privacy-microphone"]).spawn();
     }
+}
+
+/// A command that runs without a window. Plume has no console: a console program started the plain way gets a
+/// console window of its own, which flashes on the screen and takes the keyboard focus from the app the person
+/// is writing in. Every command of this file goes through here (a test below reads the file to make sure).
+fn hidden(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = std::process::Command::new(program);
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
 }
 
 pub fn fn_key_does_nothing() -> Option<bool> {
@@ -758,15 +769,21 @@ pub fn system_locale() -> String {
 }
 
 pub fn os_version() -> String {
-    // `ver` prints "Microsoft Windows [Version 10.0.26100.2314]"; Windows 11 starts at build 22000.
-    let output = std::process::Command::new("cmd").args(["/C", "ver"]).output().ok();
-    let text = output.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    let build = text.rsplit('.').nth(1).and_then(|b| b.parse::<u32>().ok());
-    match build {
-        Some(build) if build >= 22_000 => format!("Windows 11 ({build})"),
-        Some(build) => format!("Windows 10 ({build})"),
-        None => "Windows".into(),
-    }
+    // Asked once: the answer does not change, and the app asks every time it describes the system.
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            // `ver` prints "Microsoft Windows [Version 10.0.26100.2314]"; Windows 11 starts at build 22000.
+            let output = hidden("cmd").args(["/C", "ver"]).output().ok();
+            let text = output.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+            let build = text.rsplit('.').nth(1).and_then(|b| b.parse::<u32>().ok());
+            match build {
+                Some(build) if build >= 22_000 => format!("Windows 11 ({build})"),
+                Some(build) => format!("Windows 10 ({build})"),
+                None => "Windows".into(),
+            }
+        })
+        .clone()
 }
 
 pub fn spelling_known(word: &str, languages: &[&str]) -> Option<bool> {
@@ -842,6 +859,23 @@ pub fn running_apps() -> Vec<AppInfo> {
 
 #[cfg(test)]
 mod tests {
+    /// A console program started without `hidden` opens a console window in front of the person's app.
+    #[test]
+    fn every_command_runs_without_a_window() {
+        let source = include_str!("windows.rs");
+        let plain = ["Command", "::new("].concat();
+        let uses: Vec<usize> = source.match_indices(&plain).map(|(i, _)| i).collect();
+        assert_eq!(uses.len(), 1, "a command is started outside `hidden`");
+        let helper = source.find("fn hidden(").expect("the `hidden` helper");
+        assert!(uses[0] > helper && uses[0] - helper < 400, "the only plain command must be the one inside `hidden`");
+    }
+
+    #[test]
+    fn the_version_of_windows_is_read() {
+        let version = super::os_version();
+        assert!(version.starts_with("Windows 1"), "{version}");
+    }
+
     use super::*;
 
     fn press(keys: &mut Keys, hotkey: Hotkey, vk: VIRTUAL_KEY, down: bool) -> (Vec<InputEvent>, bool) {

@@ -39,8 +39,8 @@ jobs:
         shell: bash
         run: |
           {
-            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
           } >> "$GITHUB_ENV"
       - name: Processor instructions for whisper.cpp (x86)
         if: matrix.target != 'aarch64-apple-darwin'

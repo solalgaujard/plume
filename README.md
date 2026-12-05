@@ -98,8 +98,8 @@ first two, whisper.cpp is compiled without optimisation and transcription is fif
 the processor instructions it uses.
 
 ```
-set CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG
-set CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG
+set CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG
+set CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG
 set GGML_NATIVE=OFF & set GGML_AVX=ON & set GGML_AVX2=ON & set GGML_FMA=ON & set GGML_F16C=ON
 ```
 

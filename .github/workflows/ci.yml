@@ -56,7 +56,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
+      # Two things whisper.cpp needs to be fast when Visual Studio builds it. (The flags are written with dashes:
+      # with slashes, Git Bash turns them into file paths.) The optimisation flags: the build
       # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
       # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
       # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
@@ -66,8 +67,8 @@ jobs:
         shell: bash
         run: |
           {
-            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"
@@ -102,9 +103,6 @@ jobs:
         env:
           PLUME_WHISPER_LOG: "1"
         run: |
-          find target/release/build -name "whisper.lib" | head -3
-          cache=$(find target/release/build -name CMakeCache.txt -path "*whisper-rs-sys*" | head -1)
-          grep -E "^CMAKE_GENERATOR:|^CMAKE_BUILD_TYPE:|^CMAKE_C_FLAGS(_RELEASE|_RELWITHDEBINFO)?:|^GGML_(NATIVE|AVX2|OPENMP|LLAMAFILE):" "$cache" || true
           text=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en)
           echo "heard: $text"
           echo "$text" | grep -qi "ask not what your country can do for you"
@@ -158,8 +156,8 @@ jobs:
         shell: bash
         run: |
           {
-            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"
@@ -210,8 +208,8 @@ jobs:
         shell: bash
         run: |
           {
-            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"

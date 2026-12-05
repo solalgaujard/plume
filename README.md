@@ -80,12 +80,12 @@ Plume 2 is a rewrite of a Mac-only app in daily use since October 2026. Read thi
 
 | | macOS | Windows |
 |---|---|---|
-| Logic (rules, guards, learning, history): ported from the Mac app, 250 checks, compared against it on real data | tested | same code, tests run by CI |
-| Transcription: same texts as the Mac app on 12 of 14 test dictations, same number of word errors | tested | built and run by CI on English speech |
-| Dictation end to end (key, audio, text inserted, clipboard restored) | tested with a scripted key and an audio file | **not yet run by a person** |
-| Keyboard hook, paste, UI Automation | tested | type-checked, exercised by CI against Notepad |
-| Real microphone, real voice | to confirm on this version | **not yet run by a person** |
-| GPU acceleration | Metal | none yet (processor only) |
+| Logic (rules, guards, learning, history): ported from the Mac app, 250 checks, compared against it on real data | tested | same code, tested on every change on a Windows 11 machine |
+| Transcription | same texts as the Mac app on 12 of 14 test dictations | real speech transcribed on every change, faster than it was spoken |
+| Keyboard hook, paste, reading the field | tested | tested on every change against Notepad |
+| A whole dictation in the real app (key, audio, text inserted, focus left alone) | tested with a scripted key and an audio file | tested the same way on every change |
+| Real microphone, real voice, daily use | to confirm on this version | **not yet used by a person** |
+| GPU acceleration | Metal | a separate installer (Vulkan), **built but never run** |
 
 If you try Plume on Windows, the Diagnostics page has a "Copy report" button: an issue with that report is the most
 useful thing you can send.

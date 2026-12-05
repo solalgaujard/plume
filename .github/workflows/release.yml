@@ -34,6 +34,14 @@ jobs:
           key: ${{ matrix.target }}
       # Same processor baseline for every x86 installer: AVX2 (2013 and later), set by hand rather than detected
       # on the machine that builds.
+      - name: Optimisation flags for whisper.cpp (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          {
+            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+          } >> "$GITHUB_ENV"
       - name: Processor instructions for whisper.cpp (x86)
         if: matrix.target != 'aarch64-apple-darwin'
         shell: bash

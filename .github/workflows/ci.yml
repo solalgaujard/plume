@@ -56,14 +56,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
-      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
-      # and not only on processors like the one that built it.
-      - name: Processor instructions for whisper.cpp (Windows)
+      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
+      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
+      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
+      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
+      # only on processors like the one that built it.
+      - name: Build settings for whisper.cpp (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           {
+            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"
@@ -105,6 +109,15 @@ jobs:
           echo "heard: $text"
           echo "$text" | grep -qi "ask not what your country can do for you"
 
+      - name: Transcription is faster than speech
+        shell: bash
+        run: |
+          # Eleven seconds of speech with the lightest model: a build of whisper.cpp without optimisation takes
+          # fifty seconds here, a correct one a few.
+          seconds=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --lang en 2>&1 >/dev/null | sed -n 's/.*of audio in \([0-9.]*\)s.*/\1/p')
+          echo "11 s of speech transcribed in ${seconds} s"
+          awk -v s="$seconds" 'BEGIN { exit !(s > 0 && s < 11) }'
+
       - name: Windows — keyboard, clipboard and UI Automation against a real desktop
         if: runner.os == 'Windows'
         run: cargo run --release -p plume-platform --example winprobe
@@ -135,14 +148,18 @@ jobs:
             ui/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
-      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
-      # and not only on processors like the one that built it.
-      - name: Processor instructions for whisper.cpp (Windows)
+      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
+      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
+      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
+      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
+      # only on processors like the one that built it.
+      - name: Build settings for whisper.cpp (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           {
+            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"
@@ -183,14 +200,18 @@ jobs:
           sdk=$(ls -d /c/VulkanSDK/*/ | sort | tail -1)
           echo "VULKAN_SDK=$(cygpath -w "${sdk%/}")" >> "$GITHUB_ENV"
           echo "$(cygpath -w "${sdk}Bin")" >> "$GITHUB_PATH"
-      # whisper.cpp built by Visual Studio without these falls back to plain C, tens of times slower. They are set
-      # by hand rather than detected, so that the installer runs on any processor with AVX2 (2013 and later)
-      # and not only on processors like the one that built it.
-      - name: Processor instructions for whisper.cpp (Windows)
+      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
+      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
+      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
+      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
+      # only on processors like the one that built it.
+      - name: Build settings for whisper.cpp (Windows)
         if: runner.os == 'Windows'
         shell: bash
         run: |
           {
+            echo "CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
+            echo "CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG"
             echo "GGML_NATIVE=OFF"
             echo "GGML_AVX=ON"
             echo "GGML_AVX2=ON"

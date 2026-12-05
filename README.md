@@ -93,10 +93,13 @@ useful thing you can send.
 ## Build from source
 
 You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 or later, and CMake. On Windows also the
-Visual Studio C++ build tools and LLVM (for `bindgen`), and these variables set before building: without them
-Visual Studio compiles whisper.cpp as plain C and transcription is tens of times slower.
+Visual Studio C++ build tools and LLVM (for `bindgen`), and these variables set before building. Without the
+first two, whisper.cpp is compiled without optimisation and transcription is fifty times slower; the others fix
+the processor instructions it uses.
 
 ```
+set CMAKE_C_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG
+set CMAKE_CXX_FLAGS_RELEASE=/MT /O2 /Ob2 /DNDEBUG
 set GGML_NATIVE=OFF & set GGML_AVX=ON & set GGML_AVX2=ON & set GGML_FMA=ON & set GGML_F16C=ON
 ```
 

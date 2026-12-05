@@ -173,7 +173,8 @@ impl Pill {
         });
     }
 
-    /// Microphone level for the wave, at most thirty times a second.
+    /// Microphone level for the wave. The engine sends ten a second (`LevelMeter`); the limit here only guards
+    /// against a source that would send more.
     pub fn push_level(&self, app: &AppHandle, level: f32) {
         {
             let mut inner = lock(&self.inner);

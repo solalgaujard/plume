@@ -1,5 +1,5 @@
 /**
- * The voice wave: 22 bars whose height and grey carry the amplitude. The microphone level arrives about 30 times a
+ * The voice wave: 22 bars whose height and grey carry the amplitude. The microphone level arrives 10 times a
  * second; it never goes through React: the source keeps the bars' levels and the component writes the bars' styles
  * itself.
  */

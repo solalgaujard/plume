@@ -90,6 +90,7 @@ impl Recorder {
                 // Blocks of 20 ms, like a sound card. After the file, silence until stopped.
                 let block = SAMPLE_RATE as usize / 50;
                 let mut position = 0;
+                let mut meter = LevelMeter::default();
                 loop {
                     match stop_rx.recv_timeout(Duration::from_millis(20)) {
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -99,7 +100,9 @@ impl Recorder {
                     let mut chunk = samples[position..end].to_vec();
                     chunk.resize(block, 0.0);
                     position = end;
-                    on_level(level(&chunk));
+                    if let Some(level) = meter.feed(&chunk) {
+                        on_level(level);
+                    }
                     on_samples(chunk);
                 }
             })
@@ -146,7 +149,7 @@ fn open(
         return Err(EngineError::NoInput);
     }
     let format = config.sample_format();
-    let converter = Converter { channels, resampler: Resampler::new(rate, SAMPLE_RATE), on_samples, on_level };
+    let converter = Converter { channels, resampler: Resampler::new(rate, SAMPLE_RATE), meter: LevelMeter::default(), on_samples, on_level };
     let stream = match format {
         SampleFormat::F32 => build::<f32, _, _>(&device, config.into(), converter),
         SampleFormat::I16 => build::<i16, _, _>(&device, config.into(), converter),
@@ -162,6 +165,7 @@ fn open(
 struct Converter<S, L> {
     channels: usize,
     resampler: Resampler,
+    meter: LevelMeter,
     on_samples: S,
     on_level: L,
 }
@@ -172,7 +176,9 @@ impl<S: FnMut(Vec<f32>), L: FnMut(f32)> Converter<S, L> {
         if samples.is_empty() {
             return;
         }
-        (self.on_level)(level(&samples));
+        if let Some(level) = self.meter.feed(&samples) {
+            (self.on_level)(level);
+        }
         (self.on_samples)(samples);
     }
 }
@@ -209,8 +215,44 @@ pub fn rms(samples: &[f32]) -> f32 {
 
 /// Loudness of a block between 0 and 1, for the wave of the pill: -55 dB reads as silence, -13 dB as full.
 pub fn level(samples: &[f32]) -> f32 {
-    let db = 20.0 * rms(samples).max(1e-6).log10();
+    level_of(rms(samples))
+}
+
+fn level_of(rms: f32) -> f32 {
+    let db = 20.0 * rms.max(1e-6).log10();
     ((db + 55.0) / 42.0).clamp(0.0, 1.0)
+}
+
+/// The pace of the wave of the pill: one level for every tenth of a second of sound, whatever the size of the
+/// blocks the sound card delivers (a few milliseconds each). Each level moves the wave by one bar, so this pace
+/// is the speed at which the wave crosses the pill: 22 bars in 2.2 seconds, as in the Mac app Plume comes from,
+/// whose microphone delivered tenths of a second.
+#[derive(Default)]
+struct LevelMeter {
+    squares: f64,
+    count: usize,
+}
+
+impl LevelMeter {
+    const WINDOW: usize = SAMPLE_RATE as usize / 10;
+
+    /// Takes a block; returns the loudness of the window when the block completes one. Windows are exactly a
+    /// tenth of a second: a block that straddles two of them is shared between them.
+    fn feed(&mut self, samples: &[f32]) -> Option<f32> {
+        let mut done = None;
+        let mut rest = samples;
+        while !rest.is_empty() {
+            let (now, later) = rest.split_at(rest.len().min(Self::WINDOW - self.count));
+            self.squares += now.iter().map(|v| f64::from(*v) * f64::from(*v)).sum::<f64>();
+            self.count += now.len();
+            if self.count == Self::WINDOW {
+                done = Some(level_of((self.squares / Self::WINDOW as f64).sqrt() as f32));
+                *self = Self::default();
+            }
+            rest = later;
+        }
+        done
+    }
 }
 
 /// Reads a WAV file of any rate and channel count and returns it as 16 kHz mono.
@@ -241,6 +283,22 @@ mod tests {
     }
 
     #[test]
+    fn the_wave_gets_one_level_per_tenth_of_a_second_whatever_the_block_size() {
+        // One second of sound, loud for the first half and quiet for the second.
+        let sound: Vec<f32> = (0..SAMPLE_RATE as usize).map(|i| if i < 8000 { 0.2 } else { 0.01 }).collect();
+        for block in [160, 320, 480, 441, 1600] {
+            let mut meter = LevelMeter::default();
+            let levels: Vec<f32> = sound.chunks(block).filter_map(|c| meter.feed(c)).collect();
+            assert_eq!(levels.len(), 10, "blocks of {block}");
+            // Each level is the loudness of its own tenth of a second, as if it had come in one block.
+            for (i, got) in levels.iter().enumerate() {
+                let want = level(&sound[i * 1600..(i + 1) * 1600]);
+                assert!((got - want).abs() < 1e-4, "blocks of {block}, window {i}: {got} against {want}");
+            }
+        }
+    }
+
+    #[test]
     fn converter_resamples_and_reports() {
         use std::sync::{Arc, Mutex};
         let got = Arc::new(Mutex::new(Vec::new()));
@@ -248,6 +306,7 @@ mod tests {
         let mut c = Converter {
             channels: 2,
             resampler: Resampler::new(48_000, SAMPLE_RATE),
+            meter: LevelMeter::default(),
             on_samples: move |s: Vec<f32>| sink.lock().unwrap().extend(s),
             on_level: |_| {},
         };

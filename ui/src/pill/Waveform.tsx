@@ -41,8 +41,17 @@ export class LiveLevels implements LevelSource {
 
 export const fixedLevels = (values: number[]): LevelSource => ({ levels: () => values, subscribe: () => () => undefined });
 
-const height = (l: number) => 3 + l * 19;
 const opacity = (l: number) => 0.55 + 0.45 * l;
+/**
+ * A bar is a capsule 3 px wide, from 3 px (a dot) to 22 px tall. It is drawn with two round ends and a body between
+ * them, moved and stretched by `transform` alone: the compositor animates that at the rate of the screen, where a
+ * change of `height` goes through layout and is drawn at half that rate on a 120 Hz display.
+ * For a level l: the body is stretched to l of its 19 px, the ends sit 9.5 × l px from the centre.
+ */
+const END_TRAVEL = 9.5;
+const endUp = (l: number) => `translateY(${(-END_TRAVEL * l).toFixed(2)}px)`;
+const endDown = (l: number) => `translateY(${(END_TRAVEL * l).toFixed(2)}px)`;
+const body = (l: number) => `scaleY(${l.toFixed(4)})`;
 
 export function Waveform({ source, still }: { source: LevelSource; still: boolean }) {
   const bars = useRef<(HTMLSpanElement | null)[]>([]);
@@ -52,8 +61,11 @@ export function Waveform({ source, still }: { source: LevelSource; still: boolea
       levels.forEach((l, i) => {
         const el = bars.current[i];
         if (!el) return;
-        el.style.height = `${height(l)}px`;
+        const [top, mid, bottom] = el.children as unknown as HTMLElement[];
         el.style.opacity = String(opacity(l));
+        top!.style.transform = endUp(l);
+        mid!.style.transform = body(l);
+        bottom!.style.transform = endDown(l);
       });
     };
     paint(source.levels());
@@ -62,15 +74,23 @@ export function Waveform({ source, still }: { source: LevelSource; still: boolea
   const initial = source.levels();
   return (
     <div className="pill-wave" aria-hidden>
-      {Array.from({ length: BAR_COUNT }, (_, i) => (
-        <span
-          key={i}
-          ref={(el) => {
-            bars.current[i] = el;
-          }}
-          style={{ height: height(initial[i] ?? 0), opacity: opacity(initial[i] ?? 0) }}
-        />
-      ))}
+      {Array.from({ length: BAR_COUNT }, (_, i) => {
+        const l = initial[i] ?? 0;
+        return (
+          <span
+            key={i}
+            className="pill-bar"
+            ref={(el) => {
+              bars.current[i] = el;
+            }}
+            style={{ opacity: opacity(l) }}
+          >
+            <i className="pill-bar-end" style={{ transform: endUp(l) }} />
+            <i className="pill-bar-body" style={{ transform: body(l) }} />
+            <i className="pill-bar-end" style={{ transform: endDown(l) }} />
+          </span>
+        );
+      })}
     </div>
   );
 }

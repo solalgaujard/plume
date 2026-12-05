@@ -214,15 +214,38 @@ html[data-glass='true'] .pill-ink {
   gap: 2.5px;
   height: 24px;
 }
-.pill-wave > span,
 .pill-writing > span {
   width: 3px;
   border-radius: 1.5px;
   background: var(--ivory);
   flex-shrink: 0;
 }
-.pill-wave > span {
-  transition: height 70ms linear, opacity 70ms linear;
+/* A bar of the voice wave: two round ends and a body, moved by transform only (see Waveform.tsx). A new level
+   arrives every tenth of a second and the bars take that long to reach it, at constant speed: they never stop
+   between two levels, so the wave flows instead of ticking. */
+.pill-bar {
+  position: relative;
+  width: 3px;
+  height: 24px;
+  flex-shrink: 0;
+  transition: opacity 100ms linear;
+}
+.pill-bar > i {
+  position: absolute;
+  left: 0;
+  width: 3px;
+  background: var(--ivory);
+  transition: transform 100ms linear;
+  will-change: transform;
+}
+.pill-bar-end {
+  top: 10.5px;
+  height: 3px;
+  border-radius: 1.5px;
+}
+.pill-bar-body {
+  top: 2.5px;
+  height: 19px;
 }
 /* Plume writes: the bars lie still, a wave of light runs through them from left to right. */
 .pill-writing > span {

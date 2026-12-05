@@ -82,12 +82,13 @@ Plume 2 is a rewrite of a Mac-only app in daily use since October 2026. Read thi
 
 | | macOS | Windows |
 |---|---|---|
-| Logic (rules, guards, learning, history): ported from the Mac app, 250 checks, compared against it on real data | tested | same code, tested on every change on a Windows 11 machine |
+| Logic (rules, guards, learning, history): ported from the Mac app, 250 checks, compared against it on real data | tested | same code, tested on every change on a Windows machine (Windows Server 2025, the base of Windows 11 24H2) |
 | Transcription | same texts as the Mac app on 12 of 14 test dictations | real speech transcribed on every change, faster than it was spoken |
 | Keyboard hook, paste, reading the field | tested | tested on every change against Notepad |
 | A whole dictation in the real app (key, audio, text inserted, focus left alone) | tested with a scripted key and an audio file | tested the same way on every change |
-| Real microphone, real voice, daily use | to confirm on this version | **not yet used by a person** |
-| GPU acceleration | Metal | a separate installer (Vulkan), **built but never run** |
+| First launch on a machine that never had Plume: the installer, the model downloaded by the app, then a dictation | first launch tested by hand, with the network cut and coming back; the disk image is not run by a test | the installer is run on every change, and the installed app downloads its model and dictates |
+| Real microphone, real voice, daily use | used daily by its author | **not yet used by a person** |
+| GPU acceleration | Metal | a separate installer (Vulkan). Run on every change on a software Vulkan device: it installs, computes through Vulkan and writes the right text. **Never run on a real graphics card** |
 
 If you try Plume on Windows, the Diagnostics page has a "Copy report" button: an issue with that report is the most
 useful thing you can send.

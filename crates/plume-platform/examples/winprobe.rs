@@ -85,7 +85,6 @@ fn main() {
             .env("PLUME_DATA_DIR", &data)
             .env("PLUME_FEED_WAV", wav)
             .env("PLUME_TRACE_INPUT", "1")
-            .env("PLUME_WHISPER_LOG", "1")
             .spawn()
             .expect("Plume did not start");
         let started = std::time::Instant::now();
@@ -112,6 +111,9 @@ fn main() {
         }
         check("Plume starts and loads its model", read_log().contains("whisper ready"), format!("{:.0}s", started.elapsed().as_secs_f64()));
         check("the dictation key is listened to", read_log().contains("listening to the dictation key"), String::new());
+        // What a person is asked to look for when the graphics card is in doubt.
+        let device = read_log().lines().filter(|l| l.contains("whisper_backend_init_gpu: using") || l.contains("whisper_backend_init_gpu: no GPU")).count();
+        check("the log names the device that computes", device > 0, format!("{device} line(s)"));
         let front = front_app();
         check("Plume did not take the focus when it started", front.id.contains("notepad"), format!("{} {:?}", front.id, front.window_title));
 

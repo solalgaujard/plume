@@ -219,7 +219,8 @@ jobs:
       - name: Vulkan SDK
         shell: bash
         run: |
-          choco install vulkan-sdk -y --no-progress
+          # The package feed fails now and then: three tries.
+          for attempt in 1 2 3; do choco install vulkan-sdk -y --no-progress && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
           sdk=$(ls -d /c/VulkanSDK/*/ | sort | tail -1)
           echo "VULKAN_SDK=$(cygpath -w "${sdk%/}")" >> "$GITHUB_ENV"
           echo "$(cygpath -w "${sdk}Bin")" >> "$GITHUB_PATH"

@@ -1,12 +1,15 @@
 # Testing Plume on Windows
 
-The Windows version compiles, its logic is the same tested code as on macOS, and its system layer is exercised
-against Notepad by the continuous integration. What it still needs is people using it. Ten minutes are enough.
+The Windows version is tested by a machine on every change (Windows Server 2025, the base of Windows 11 24H2): the
+installer is run on a system that never had Plume, the installed app downloads its model, and a whole dictation is
+written into Notepad with a scripted key and an audio file in place of the microphone. What no machine can tell is
+how it feels with a real microphone on a real PC. That needs people using it. Ten minutes are enough.
 
 ## Install
 
 Run `Plume_<version>_x64-setup.exe`. SmartScreen warns about an unknown publisher: "More info", then "Run anyway".
-On first launch Plume downloads its speech model (about 190 MB on a machine without a supported GPU).
+On first launch Plume downloads its speech model (about 190 MB on a machine without a supported GPU). A download
+that is cut resumes by itself.
 
 ## Try
 

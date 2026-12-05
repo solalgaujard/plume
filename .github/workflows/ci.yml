@@ -90,13 +90,14 @@ jobs:
       - name: Rust — tests
         run: cargo test --workspace --release
 
-      - name: Speech sample and a small model
+      # The model is fetched by Plume's own code (resumed when cut, verified by checksum), not by curl: this is
+      # the download every new install starts with.
+      - name: Speech sample, and a small model downloaded as the app does
         shell: bash
         run: |
           mkdir -p ci-models
           curl -sSL -o ci-models/jfk.wav https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav
-          curl -sSL -o ci-models/ggml-base-q5_1.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin
-          curl -sSL -o ci-models/ggml-silero-v5.1.2.bin https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin
+          cargo run --release -p plume-engine --bin plume-cli -- fetch small ci-models
           ls -l ci-models
 
       - name: Transcribe real speech on this system
@@ -176,8 +177,31 @@ jobs:
           path: ${{ matrix.installer }}
           if-no-files-found: error
 
+      # What a person does with the file above: run the installer on a machine that never had Plume, start the
+      # installed app, dictate. Nothing is prepared: the app downloads its model itself.
+      - name: Windows — install, first launch, dictate with the installed app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Write-Host "installing $($installer.Name) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
+          $run = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "the installer exited with code $($run.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'Plume'
+          $app = Get-ChildItem $folder -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $app) { Get-ChildItem $folder -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName; throw "Plume is not installed in $folder" }
+          Write-Host "installed: $($app.FullName)"
+          if (-not (Test-Path (Join-Path $folder 'uninstall.exe'))) { throw "no uninstaller in $folder" }
+          New-Item -ItemType Directory -Force ci-models | Out-Null
+          Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav -OutFile ci-models/jfk.wav
+          cargo run --release -p plume-platform --example winprobe -- dictate $app.FullName ci-models/jfk.wav 12.5 download "ask not what your country can do for you"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   # A second Windows installer that runs Whisper on the graphics card (Vulkan: NVIDIA, AMD and Intel).
-  # Experimental: it is built here but no machine of the continuous integration has a graphics card to run it.
+  # Experimental. No machine of the continuous integration has a graphics card: after building it, the installer is
+  # run on a software Vulkan device (Mesa's lavapipe, which computes on the processor). That proves the app
+  # starts, finds a Vulkan device, and transcribes through the Vulkan code; it says nothing of the speed on a
+  # real card, nor of a given driver.
   bundle-windows-gpu:
     name: Installer (Windows, GPU)
     needs: test
@@ -230,3 +254,38 @@ jobs:
           name: Plume-Windows-GPU
           path: target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+      - name: A software Vulkan device (lavapipe)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p mesa && cd mesa
+          gh release download --repo pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z'
+          7z x -y mesa3d-*-release-msvc.7z > /dev/null
+          icd=$(find . -name 'lvp_icd.x86_64.json' | grep -i x64 | head -1)
+          [ -n "$icd" ] || { find . -maxdepth 3 | head -60; echo "no lavapipe driver in the archive"; exit 1; }
+          icd=$(cygpath -w "$(realpath "$icd")")
+          echo "lavapipe: $icd"
+          echo "VK_DRIVER_FILES=$icd" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
+          vulkaninfo --summary || echo "vulkaninfo did not run"
+
+      - name: Windows — install the GPU build, first launch, dictate through Vulkan
+        shell: pwsh
+        env:
+          PLUME_E2E_WAIT: "600"
+        run: |
+          $installer = Get-ChildItem target/release/bundle/nsis/*-gpu-setup.exe | Select-Object -First 1
+          $run = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "the installer exited with code $($run.ExitCode)" }
+          $folder = Join-Path $env:LOCALAPPDATA 'Plume'
+          $app = Get-ChildItem $folder -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $app) { throw "Plume is not installed in $folder" }
+          New-Item -ItemType Directory -Force ci-models | Out-Null
+          Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav -OutFile ci-models/jfk.wav
+          cargo run --release -p plume-platform --example winprobe -- dictate $app.FullName ci-models/jfk.wav 12.5 download "ask not what your country can do for you" 2>&1 | Tee-Object -FilePath gpu-run.log
+          $code = $LASTEXITCODE
+          # The text must have come through Vulkan, not through the processor after a silent fallback.
+          if (-not (Select-String -Path gpu-run.log -Pattern 'using Vulkan\d* backend' -Quiet)) { Write-Host "whisper.cpp did not compute on a Vulkan device"; exit 1 }
+          if ($code -ne 0) { exit $code }

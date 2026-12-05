@@ -10,6 +10,9 @@
 //! text is read back from Notepad.
 //!
 //!   winprobe dictate <plume.exe> <speech.wav> <seconds to hold> <folder with the model files> <words expected>
+//!   winprobe dictate <plume.exe> <speech.wav> <seconds to hold> download <words expected>
+//!       the same on a machine that has nothing yet: Plume downloads its model itself, as at a first launch
+//!       (PLUME_E2E_WAIT: seconds to wait for the text, 60 by default)
 
 #[cfg(not(windows))]
 fn main() {
@@ -48,15 +51,19 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("dictate") {
         let [_, plume, wav, hold, models, expected] = &args[..] else {
-            eprintln!("usage: winprobe dictate <plume.exe> <speech.wav> <seconds> <models folder> <words expected>");
+            eprintln!("usage: winprobe dictate <plume.exe> <speech.wav> <seconds> <models folder | download> <words expected>");
             std::process::exit(2);
         };
-        // A data folder of its own, with the lightest model already in place and no AI.
+        // A data folder of its own and no AI. The lightest model is put in place, or left for Plume to download
+        // (`download`: the first launch on a new machine).
+        let first_launch = models == "download";
         let data = std::env::temp_dir().join(format!("plume-e2e-{}", std::process::id()));
         std::fs::create_dir_all(data.join("models")).expect("data folder");
-        for entry in std::fs::read_dir(models).expect("models folder").flatten() {
-            if entry.path().extension().is_some_and(|x| x == "bin") {
-                std::fs::copy(entry.path(), data.join("models").join(entry.file_name())).expect("copy of a model");
+        if !first_launch {
+            for entry in std::fs::read_dir(models).expect("models folder").flatten() {
+                if entry.path().extension().is_some_and(|x| x == "bin") {
+                    std::fs::copy(entry.path(), data.join("models").join(entry.file_name())).expect("copy of a model");
+                }
             }
         }
         std::fs::write(
@@ -78,11 +85,16 @@ fn main() {
             .env("PLUME_DATA_DIR", &data)
             .env("PLUME_FEED_WAV", wav)
             .env("PLUME_TRACE_INPUT", "1")
+            .env("PLUME_WHISPER_LOG", "1")
             .spawn()
             .expect("Plume did not start");
         let started = std::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(90) && !read_log().contains("whisper ready") {
+        let patience = Duration::from_secs(if first_launch { 600 } else { 90 });
+        while started.elapsed() < patience && !read_log().contains("whisper ready") {
             std::thread::sleep(Duration::from_millis(500));
+        }
+        if first_launch {
+            check("Plume downloaded and verified its model", read_log().contains("model ready"), String::new());
         }
         check("Plume starts and loads its model", read_log().contains("whisper ready"), format!("{:.0}s", started.elapsed().as_secs_f64()));
         check("the dictation key is listened to", read_log().contains("listening to the dictation key"), String::new());
@@ -99,7 +111,8 @@ fn main() {
         let wanted = expected.to_lowercase();
         let waited = std::time::Instant::now();
         let mut field = String::new();
-        while waited.elapsed() < Duration::from_secs(60) {
+        let wait = std::env::var("PLUME_E2E_WAIT").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        while waited.elapsed() < Duration::from_secs(wait) {
             field = focused_text().unwrap_or_default();
             if field.to_lowercase().contains(&wanted) {
                 break;

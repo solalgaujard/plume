@@ -16,7 +16,7 @@ plume-core = { path = "../plume-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-whisper-rs = "0.16"
+whisper-rs = { version = "0.16", features = ["log_backend"] }
 cpal = "0.18"
 hound = "3.5"
 ureq = { version = "3", features = ["json"] }

@@ -57,6 +57,8 @@ pub struct Plume {
     pub auto_model: Mutex<Model>,
     /// `auto` already stepped down to a lighter model on this machine: it does not step up again by itself.
     pub auto_settled: AtomicBool,
+    /// Counts the calls to `setup::prepare`: only the latest one keeps running.
+    pub prepare_run: std::sync::atomic::AtomicU64,
     /// Seconds of audio transcribed per second, measured on this machine, per model.
     pub speeds: Mutex<HashMap<&'static str, f64>>,
     pub models: ModelStore,

@@ -37,7 +37,9 @@ and Accessibility (to hear the dictation key and paste the text).
 **Windows** (10 or 11, a processor with AVX2: Intel since 2013, AMD since 2015). Run the `.exe`. Windows SmartScreen warns about an unknown publisher: choose "More info",
 then "Run anyway".
 
-On first launch Plume downloads its speech model (60 to 574 MB depending on the machine, once).
+On first launch Plume downloads its speech model (60 to 574 MB depending on the machine, once). A download that is
+cut resumes where it stopped, and Plume keeps trying by itself until it has its model. Once a model is on the
+machine, dictation never waits for the network.
 
 ## Use
 
@@ -115,11 +117,14 @@ Useful when working on the engine, without any window:
 ```sh
 cargo run --release -p plume-engine --bin plume-cli -- transcribe speech.wav --model ggml-base-q5_1.bin --lang en
 cargo run --release -p plume-engine --bin plume-cli -- bench folder-of-wav --model … --json out.json
+cargo run --release -p plume-engine --bin plume-cli -- fetch small models/     # download a model as the app does
 cargo run -p plume-platform --example probe -- 5      # what the platform layer sees on this machine
 ```
 
-Environment variables for testing: `PLUME_DATA_DIR` (keep all data in one folder), `PLUME_FEED_WAV` (a WAV file takes
-the place of the microphone), `PLUME_PAGE` (open the window on a page), `PLUME_PILL_LIFT` (raise the pill).
+Environment variables for testing: `PLUME_DATA_DIR` (keep all data in one folder; such a copy runs beside an
+installed Plume), `PLUME_FEED_WAV` (a WAV file takes the place of the microphone), `PLUME_PAGE` (open the window on a
+page), `PLUME_PILL_LIFT` (raise the pill). `PLUME_MODEL_MIRROR` replaces `https://huggingface.co` as the place the
+models are downloaded from, for networks that cannot reach it (the files are verified by checksum either way).
 
 ## How it is built
 

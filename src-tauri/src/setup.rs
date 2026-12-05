@@ -97,42 +97,121 @@ fn set_state(plume: &Plume, state: WhisperState) {
     }
 }
 
+/// What to run while the wanted model is not on this machine: the most accurate one that is.
+pub fn stand_in(wanted: Model, present: &[Model]) -> Option<Model> {
+    present.iter().copied().find(|m| *m != wanted)
+}
+
+/// Seconds before trying again to fetch a model that could not be downloaded; the last one repeats.
+/// With a model in memory dictation works meanwhile, so there is no hurry. With none, Plume is of no use until
+/// the download goes through: it tries again soon.
+const RETRY_WHILE_RUNNING: [u64; 4] = [120, 600, 1800, 3600];
+const RETRY_WHILE_EMPTY: [u64; 4] = [20, 60, 120, 300];
+
+/// Waits, a second at a time; false when a newer `prepare` took over meanwhile.
+fn wait(seconds: u64, superseded: impl Fn() -> bool) -> bool {
+    for _ in 0..seconds {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if superseded() {
+            return false;
+        }
+    }
+    true
+}
+
 /// Downloads what is missing, loads the wanted model and measures it. Runs on its own thread; safe to call
-/// again when the setting changes.
+/// again when the setting changes: the newer call takes over and the older one stops at its next step.
+///
+/// Dictation never waits for the network when it does not have to. If the wanted model is not on this machine
+/// but another one is, that one is loaded first; and if the wanted one cannot be fetched (offline, download
+/// cut), Plume keeps running on what it has and tries again later.
 pub fn prepare(plume: Arc<Plume>) {
-    std::thread::spawn(move || loop {
-        let model = plume.wanted_model();
-        match load(&plume, model) {
-            Ok(test) => {
-                let auto = plume.settings().transcription_model == plume_core::settings::TranscriptionModel::Auto;
-                let settled = plume.auto_settled.load(std::sync::atomic::Ordering::Relaxed);
-                let decision = if auto { auto_move(model, test.seconds, test.fitted, settled) } else { AutoMove::Keep };
-                match decision {
-                    AutoMove::Lighter(lighter) => {
-                        log::warn!("{} takes {:.1}s for a short dictation on this machine: moving to {}", model.key(), test.seconds, lighter.key());
-                        plume.auto_settled.store(true, std::sync::atomic::Ordering::Relaxed);
-                        *lock(&plume.auto_model) = lighter;
-                        write_machine(&plume);
-                        continue;
-                    }
-                    AutoMove::Larger(larger) => {
-                        log::info!("{} takes {:.2}s for a short dictation: this machine can run {}", model.key(), test.seconds, larger.key());
-                        // Dictation already works with the model in memory while the larger one downloads.
-                        set_state(&plume, WhisperState::Ready);
-                        *lock(&plume.auto_model) = larger;
-                        write_machine(&plume);
-                        continue;
-                    }
-                    AutoMove::Keep => {}
-                }
-                set_state(&plume, WhisperState::Ready);
-                plume.emit_system();
+    use std::sync::atomic::Ordering;
+    let run = plume.prepare_run.fetch_add(1, Ordering::SeqCst) + 1;
+    let superseded = move |plume: &Plume| plume.prepare_run.load(Ordering::SeqCst) != run;
+    std::thread::spawn(move || {
+        let mut failures = 0;
+        loop {
+            if superseded(&plume) {
                 return;
             }
-            Err(message) => {
-                log::error!("transcription not ready: {message}");
-                set_state(&plume, WhisperState::Failed(message));
-                return;
+            let model = plume.wanted_model();
+            if !plume.models.missing(&[model.file(), VAD]).is_empty() {
+                if let Some(present) = stand_in(model, &plume.models.present()) {
+                    if *lock(&plume.loaded_model) != Some(present) || !plume.transcriber.is_loaded() {
+                        log::info!("{} is not on this machine yet: starting on {}", model.key(), present.key());
+                        if let Err(error) = load(&plume, present) {
+                            log::warn!("{} could not be loaded: {error}", present.key());
+                        }
+                    }
+                }
+            }
+            match load(&plume, model) {
+                Ok(test) => {
+                    failures = 0;
+                    let auto = plume.settings().transcription_model == plume_core::settings::TranscriptionModel::Auto;
+                    let settled = plume.auto_settled.load(Ordering::Relaxed);
+                    let decision = if auto { auto_move(model, test.seconds, test.fitted, settled) } else { AutoMove::Keep };
+                    match decision {
+                        AutoMove::Lighter(lighter) => {
+                            log::warn!("{} takes {:.1}s for a short dictation on this machine: moving to {}", model.key(), test.seconds, lighter.key());
+                            plume.auto_settled.store(true, Ordering::Relaxed);
+                            *lock(&plume.auto_model) = lighter;
+                            write_machine(&plume);
+                            continue;
+                        }
+                        AutoMove::Larger(larger) => {
+                            log::info!("{} takes {:.2}s for a short dictation: this machine can run {}", model.key(), test.seconds, larger.key());
+                            // Dictation already works with the model in memory while the larger one downloads.
+                            set_state(&plume, WhisperState::Ready);
+                            *lock(&plume.auto_model) = larger;
+                            write_machine(&plume);
+                            continue;
+                        }
+                        AutoMove::Keep => {}
+                    }
+                    set_state(&plume, WhisperState::Ready);
+                    plume.emit_system();
+                    return;
+                }
+                Err(message) => {
+                    if superseded(&plume) {
+                        return;
+                    }
+                    let running = if plume.transcriber.is_loaded() { *lock(&plume.loaded_model) } else { None };
+                    let step = failures.min(RETRY_WHILE_RUNNING.len() - 1);
+                    failures += 1;
+                    let seconds = match running {
+                        // A model is in memory and dictation works: stay on it and try again later.
+                        Some(running) => {
+                            let seconds = RETRY_WHILE_RUNNING[step];
+                            log::warn!("{} is not available ({message}): running on {}, trying again in {} min", model.key(), running.key(), seconds / 60);
+                            set_state(&plume, WhisperState::Ready);
+                            plume.emit_system();
+                            seconds
+                        }
+                        None => {
+                            log::error!("transcription not ready: {message}");
+                            if plume.models.missing(&[model.file(), VAD]).is_empty() {
+                                // The files are here and the model does not load: trying again would not help.
+                                set_state(&plume, WhisperState::Failed(message));
+                                return;
+                            }
+                            let seconds = RETRY_WHILE_EMPTY[step];
+                            log::info!("trying the download again in {seconds} s");
+                            let text = crate::controller::tr(
+                                plume.lang(),
+                                "Le modèle de transcription n'a pas pu être téléchargé. Plume réessaie seule : vérifie la connexion internet.",
+                                "The transcription model could not be downloaded. Plume keeps trying by itself: check the internet connection.",
+                            );
+                            set_state(&plume, WhisperState::Failed(text.to_string()));
+                            seconds
+                        }
+                    };
+                    if !wait(seconds, || superseded(&plume)) {
+                        return;
+                    }
+                }
             }
         }
     });
@@ -246,6 +325,14 @@ mod tests {
         assert_eq!(auto_move(Model::Small, 1.2, true, false), AutoMove::Keep);
         // A fast large model stays.
         assert_eq!(auto_move(Model::LargeTurbo, 0.5, false, false), AutoMove::Keep);
+    }
+
+    #[test]
+    fn the_stand_in_is_the_most_accurate_model_on_the_machine_other_than_the_wanted_one() {
+        assert_eq!(stand_in(Model::LargeTurbo, &[Model::Small, Model::Base]), Some(Model::Small));
+        assert_eq!(stand_in(Model::Small, &[Model::LargeTurbo, Model::Small]), Some(Model::LargeTurbo));
+        assert_eq!(stand_in(Model::Base, &[Model::Base]), None);
+        assert_eq!(stand_in(Model::LargeTurbo, &[]), None);
     }
 
     #[test]

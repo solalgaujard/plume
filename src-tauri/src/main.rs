@@ -59,7 +59,7 @@ struct LogBridge(Log);
 
 impl log::Log for LogBridge {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("plume")
+        metadata.target().starts_with("plume") || metadata.target().starts_with("whisper_rs")
     }
 
     fn log(&self, record: &log::Record) {
@@ -67,6 +67,15 @@ impl log::Log for LogBridge {
             return;
         }
         let target = record.target();
+        if target.starts_with("whisper_rs") {
+            // whisper.cpp's own report is long. One thing in it is kept, because nothing else tells it: which
+            // device computes (« using Metal backend », « using Vulkan0 backend », « no GPU found »).
+            let message = record.args().to_string();
+            if message.contains("whisper_backend_init_gpu") || message.contains("ggml_vulkan:") {
+                self.0.info(Cat::Whisper, message.trim(), &[]);
+            }
+            return;
+        }
         let cat = if target.contains("whisper") || target.contains("transcriber") || target.contains("models") {
             Cat::Whisper
         } else if target.contains("audio") || target.contains("recordings") || target.contains("sounds") {
@@ -130,6 +139,7 @@ fn build_state(app: &AppHandle) -> Arc<Plume> {
         loaded_model: Mutex::new(None),
         auto_model: Mutex::new(setup::default_auto_model()),
         auto_settled: AtomicBool::new(false),
+        prepare_run: std::sync::atomic::AtomicU64::new(0),
         speeds: Mutex::new(HashMap::new()),
         models: ModelStore::new(paths.data.join("models")),
         recordings,
@@ -270,8 +280,13 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() {
-    let app = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+    let mut builder = tauri::Builder::default();
+    // One Plume per session: a second launch shows the window of the first. A copy started on a data folder of
+    // its own (`PLUME_DATA_DIR`: tests, a second copy) is another Plume and runs beside it.
+    if std::env::var_os("PLUME_DATA_DIR").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+    }
+    let app = builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![HIDDEN_FLAG])))
         .invoke_handler(tauri::generate_handler![
             commands::get_state,

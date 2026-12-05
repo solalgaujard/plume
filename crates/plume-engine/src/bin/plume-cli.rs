@@ -4,6 +4,7 @@
 //!   plume-cli bench <folder of wav> --model <path> [--vad <path>] [--lang fr] [--fitted <min frames>] [--cpu] [--json out.json]
 //!   plume-cli speed --model <path> [--vad <path>] [--cpu]      the start-up speed test of the app, on this machine
 //!   plume-cli devices
+//!   plume-cli fetch <large|medium|small> <folder>              downloads a model and the voice detector as the app does
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +64,29 @@ fn fail(message: &str) -> ! {
 fn main() {
     let args = parse();
     match args.positional.first().map(String::as_str) {
+        Some("fetch") => {
+            // The app's own download: resumed when the connection drops, verified by size and checksum.
+            let [_, tier, folder] = &args.positional[..] else { fail("usage: plume-cli fetch <large|medium|small> <folder>") };
+            let Some(model) = plume_engine::models::Model::from_key(tier) else { fail("unknown model: large, medium or small") };
+            let store = plume_engine::models::ModelStore::new(folder);
+            let files = [model.file(), plume_engine::models::VAD];
+            let mut shown = -1;
+            let result = store.ensure(&files, |done| {
+                let percent = (done * 100.0) as i64;
+                if percent / 10 != shown / 10 {
+                    shown = percent;
+                    eprintln!("{percent} %");
+                }
+            });
+            match result {
+                Ok(()) => {
+                    for file in files {
+                        println!("{}", store.path(&file).display());
+                    }
+                }
+                Err(error) => fail(&error.to_string()),
+            }
+        }
         Some("devices") => {
             for d in audio::input_devices() {
                 println!("{}\t{}", d.id, d.name);
@@ -123,7 +147,7 @@ fn main() {
                 None => println!("{out}"),
             }
         }
-        _ => fail("usage: plume-cli transcribe|bench|devices … (see the top of plume-cli.rs)"),
+        _ => fail("usage: plume-cli transcribe|bench|speed|fetch|devices … (see the top of plume-cli.rs)"),
     }
 }
 

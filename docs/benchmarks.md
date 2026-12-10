@@ -72,7 +72,7 @@ step of the decoder, then the voice detector, while the person speaks. Measured 
 | The same dictation started 30 ms after a wake-up | 0.91 s, of which 0.42 s waiting | 5.0 s, of which 2.4 s waiting |
 
 The text is the same in the three cases. The dictation waits for the whole wake-up, detector included: on a
-Windows machine with four threads, a dictation that ran in Whisper while the detector of the wake-up was still
+Windows machine with two threads, a dictation that ran in Whisper while the detector of the wake-up was still
 running took 27 s instead of 2 (two computations of whisper.cpp at once wait for one another). whisper.cpp cannot
 be stopped inside the encoder, so a dictation shorter than the wake-up waits for its end: the model is therefore only woken when it has not been used for sixty times
 the duration of the start-up test (30 s at least), which keeps a wake-up that was not needed under one part in

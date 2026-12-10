@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn a_collapse_is_told_from_the_noise_of_a_busy_machine() {
-        // Windows, four threads, 2.0.2 before the fix: the detector of the wake-up ran beside the dictation.
+        // Windows, two threads, 2.0.2 before the fix: the detector of the wake-up ran beside the dictation.
         assert!(collapsed(2.08, 27.16));
         // The same machine after a wake-up, and a Mac on its graphics card and on its processor.
         assert!(!collapsed(2.08, 2.42));

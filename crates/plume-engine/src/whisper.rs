@@ -102,7 +102,7 @@ pub struct WhisperEngine {
     // Declared before `context`: the state must be freed first.
     // Whoever computes holds this lock, the voice detector included: one computation at a time. Two at once, on
     // more threads than the machine has cores, wait for one another and collapse (a dictation started during a
-    // wake-up spent 27 s in Whisper instead of 2 on a machine with four threads, while the detector of the
+    // wake-up spent 27 s in Whisper instead of 2 on a machine with two threads, while the detector of the
     // wake-up was running beside it).
     state: Mutex<WhisperState>,
     context: WhisperContext,

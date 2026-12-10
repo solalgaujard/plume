@@ -100,6 +100,10 @@ pub struct Woken {
 
 pub struct WhisperEngine {
     // Declared before `context`: the state must be freed first.
+    // Whoever computes holds this lock, the voice detector included: one computation at a time. Two at once, on
+    // more threads than the machine has cores, wait for one another and collapse (a dictation started during a
+    // wake-up spent 27 s in Whisper instead of 2 on a machine with four threads, while the detector of the
+    // wake-up was running beside it).
     state: Mutex<WhisperState>,
     context: WhisperContext,
     /// The voice detector (Silero). Whisper only ever hears what it keeps.
@@ -168,11 +172,14 @@ impl WhisperEngine {
     pub fn transcribe_detecting(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, Timing, String), EngineError> {
         let started = Instant::now();
         let audio_seconds = samples.len() as f64 / SAMPLE_RATE as f64;
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut stages = Stages { queue: started.elapsed().as_secs_f64(), ..Stages::default() };
         // Pauses and noise are taken out before Whisper: it writes a pause as "...", and a chunk that starts with
         // one, after a context that ends with dots, comes back as dots only.
+        let detecting = Instant::now();
         let speech = self.speech_only(samples);
         let samples = speech.as_deref().unwrap_or(samples);
-        let mut stages = Stages { detector: started.elapsed().as_secs_f64(), ..Stages::default() };
+        stages.detector = detecting.elapsed().as_secs_f64();
         if samples.is_empty() {
             let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64(), stages };
             return Ok((String::new(), timing, language.to_string()));
@@ -203,9 +210,6 @@ impl WhisperEngine {
         if !prompt.is_empty() {
             params.set_initial_prompt(prompt);
         }
-        let asked = Instant::now();
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        stages.queue = asked.elapsed().as_secs_f64();
         let running = Instant::now();
         let outcome = state.full(params, samples);
         self.used_now();
@@ -268,16 +272,15 @@ impl WhisperEngine {
         let started = Instant::now();
         let woken = state.pcm_to_mel(speech, self.threads).and_then(|()| state.lang_detect(0, self.threads).map(|_| ()));
         self.used_now();
-        // The model is free again before the detector runs: a chunk that is waiting starts at once.
-        drop(state);
         if let Err(error) = woken {
             log::warn!("the model could not be woken ({error}): the dictation will wake it");
             return None;
         }
         let whisper = started.elapsed().as_secs_f64();
+        // The detector too, before the model is given back: a chunk that is waiting must not compute beside it.
         let started = Instant::now();
-        if let Some(Ok(mut vad)) = self.vad.as_ref().map(Mutex::try_lock) {
-            let _ = vad.detect_speech(speech);
+        if let Some(vad) = &self.vad {
+            let _ = vad.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).detect_speech(speech);
         }
         Some(Woken { unused: unused.as_secs_f64(), whisper, detector: started.elapsed().as_secs_f64() })
     }
@@ -294,6 +297,7 @@ impl WhisperEngine {
     }
 
     /// Where the voice detector hears speech, in hundredths of a second. `None` without a detector or if it fails.
+    /// Does not wait for the model: for the command line, never beside a transcription.
     pub fn speech_segments(&self, samples: &[f32]) -> Option<Vec<(f32, f32)>> {
         let mut vad = self.vad.as_ref()?.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match vad.segments_from_samples(vad_params(), samples) {

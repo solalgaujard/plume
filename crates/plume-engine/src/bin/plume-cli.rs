@@ -140,13 +140,15 @@ fn main() {
             let samples = normalized(&audio::load_wav_16k(Path::new(file)).unwrap_or_else(|e| fail(&e.to_string())));
             let transcriber = plume_engine::transcriber::Transcriber::new();
             transcriber.load(&model, args.vad.as_deref(), args.options.use_gpu).unwrap_or_else(|e| fail(&e.to_string()));
+            // Returns the text, and the time spent computing (the wait for the model left out).
             let dictate = |label: &str| {
                 let started = std::time::Instant::now();
                 let transcript = transcriber.transcribe(&samples, &args.lang, &args.prompt).unwrap_or_else(|e| fail(&e.to_string()));
-                eprintln!("{label}: {:.2}s ({})", started.elapsed().as_secs_f64(), transcript.stages);
-                transcript.text
+                let seconds = started.elapsed().as_secs_f64();
+                eprintln!("{label}: {seconds:.2}s ({})", transcript.stages);
+                (transcript.text, seconds - transcript.stages.queue)
             };
-            let before = dictate("dictation, no wake-up");
+            let (before, alone) = dictate("dictation, no wake-up");
             if transcriber.wake_after(std::time::Duration::from_secs(3600)).is_some() {
                 fail("a model that has just been used was woken");
             }
@@ -154,21 +156,28 @@ fn main() {
                 let woken = transcriber.wake_after(std::time::Duration::ZERO).unwrap_or_else(|| fail("the model was not woken"));
                 eprintln!("wake-up, warm model: whisper {:.2}s, detector {:.2}s", woken.whisper, woken.detector);
             }
-            let after = dictate("dictation after a wake-up");
-            // A chunk that arrives while the model is being woken waits for it, and says so.
-            let waited = std::thread::scope(|scope| {
+            let (after, _) = dictate("dictation after a wake-up");
+            // A chunk that arrives while the model is being woken waits for it, says so, and then runs alone.
+            let (woken, (during, beside)) = std::thread::scope(|scope| {
                 let waking = scope.spawn(|| transcriber.wake_after(std::time::Duration::ZERO));
                 std::thread::sleep(std::time::Duration::from_millis(30));
-                let text = dictate("dictation during a wake-up");
-                (waking.join().ok().flatten().is_some(), text)
+                let dictated = dictate("dictation during a wake-up");
+                (waking.join().ok().flatten(), dictated)
             });
+            match woken {
+                Some(woken) => eprintln!("wake-up during that dictation: whisper {:.2}s, detector {:.2}s", woken.whisper, woken.detector),
+                None => eprintln!("the model was not woken during that dictation (it started first)"),
+            }
             transcriber.unload();
             println!("{after}");
-            if before != after || before != waited.1 {
-                eprintln!("without a wake-up: {before}\nduring one: {}", waited.1);
+            if before != after || before != during {
+                eprintln!("without a wake-up: {before}\nduring one: {during}");
                 fail("the wake-up changed the text of the dictation");
             }
-            eprintln!("same text without, after and during a wake-up (woken while dictating: {})", waited.0);
+            eprintln!("same text without, after and during a wake-up");
+            if collapsed(alone, beside) {
+                fail("a dictation started during a wake-up computed far slower than alone: two computations ran at once");
+            }
         }
         Some("transcribe") => {
             let file = args.positional.get(1).unwrap_or_else(|| fail("transcribe <file.wav>"));
@@ -264,6 +273,12 @@ fn main() {
     }
 }
 
+/// Two computations of whisper.cpp at once, on more threads than cores, wait for one another: the same dictation
+/// then takes ten times longer, where the noise of a busy machine does not double it.
+fn collapsed(alone: f64, beside: f64) -> bool {
+    beside > 4.0 * alone + 1.0
+}
+
 /// A quiet or whispered voice is raised before Whisper (capped gain). Mirrors `Chunker.normalized`.
 fn normalized(s: &[f32]) -> Vec<f32> {
     let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -272,4 +287,19 @@ fn normalized(s: &[f32]) -> Vec<f32> {
     }
     let gain = (0.9 / peak).min(8.0);
     s.iter().map(|v| v * gain).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::collapsed;
+
+    #[test]
+    fn a_collapse_is_told_from_the_noise_of_a_busy_machine() {
+        // Windows, four threads, 2.0.2 before the fix: the detector of the wake-up ran beside the dictation.
+        assert!(collapsed(2.08, 27.16));
+        // The same machine after a wake-up, and a Mac on its graphics card and on its processor.
+        assert!(!collapsed(2.08, 2.42));
+        assert!(!collapsed(0.49, 0.49));
+        assert!(!collapsed(2.48, 3.93));
+    }
 }

@@ -136,6 +136,11 @@ fn main() {
             std::thread::sleep(Duration::from_millis(500));
         }
         check("the dictation started", read_log().contains("started in"), String::new());
+        // With `PLUME_WAKE_AFTER` set (the app inherits it), the model is woken when the dictation starts.
+        if std::env::var_os("PLUME_WAKE_AFTER").is_some() {
+            let woken = read_log().lines().find(|l| l.contains("whisper woken")).unwrap_or_default().to_string();
+            check("the model was woken while the person spoke", !woken.is_empty(), woken);
+        }
         check(
             "the dictated text is in Notepad",
             field.to_lowercase().contains(&wanted),

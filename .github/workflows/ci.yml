@@ -119,6 +119,13 @@ jobs:
           echo "11 s of speech transcribed in ${seconds} s"
           awk -v s="$seconds" 'BEGIN { exit !(s > 0 && s < 11) }'
 
+      - name: Waking the model changes neither the text nor the speed of a dictation
+        shell: bash
+        run: |
+          # The wake-up the app runs when a dictation starts: forced three times on a warm model, then the same
+          # dictation without it, after it and during it. The command fails if the three texts differ.
+          cargo run --release -p plume-engine --bin plume-cli -- wake ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en | grep -qi "ask not what your country can do for you"
+
       - name: Windows — keyboard, clipboard and UI Automation against a real desktop
         if: runner.os == 'Windows'
         run: cargo run --release -p plume-platform --example winprobe
@@ -126,6 +133,9 @@ jobs:
       - name: Windows — a whole dictation in the real app (file for microphone, scripted key, text read in Notepad)
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
+        env:
+          # The model has just been loaded: without this it would be taken as warm, and the wake-up never run here.
+          PLUME_WAKE_AFTER: "0"
         run: |
           cargo build --release -p plume --features custom-protocol
           cargo run --release -p plume-platform --example winprobe -- dictate target/release/plume.exe ci-models/jfk.wav 12.5 ci-models "ask not what your country can do for you"

@@ -346,6 +346,10 @@ impl Controller {
             return;
         }
         self.reveal_pending = false;
+        // The model may have gone cold since the last dictation: it is brought back now, while the person speaks.
+        // Not at the press itself: a key that was only brushed wakes nothing.
+        let transcriber = self.plume.transcriber.clone();
+        std::thread::spawn(move || transcriber.wake());
         let settings = self.plume.settings();
         self.plume.pill.listening(&self.plume, self.hands_free, self.is_command, self.started_ms);
         if settings.sounds {

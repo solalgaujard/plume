@@ -8,8 +8,8 @@
 //! and whisper-rs calls `whisper_full_with_state`, where they are ignored.
 
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant, SystemTime};
 
 use whisper_rs::{
     FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters, WhisperState, WhisperVadContext,
@@ -57,6 +57,45 @@ impl Default for WhisperOptions {
 pub struct Timing {
     pub audio_seconds: f64,
     pub seconds: f64,
+    pub stages: Stages,
+}
+
+/// Where the time of one transcription went, in seconds. Written in the log beside each chunk: on a machine where
+/// Plume is slow, this line says which step to look at.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stages {
+    /// Choosing among several spoken languages: one more pass of the encoder. Zero with a single language.
+    pub language: f64,
+    /// The voice detector.
+    pub detector: f64,
+    /// Waiting for the model while another chunk, or the wake-up, was using it.
+    pub queue: f64,
+    /// Whisper itself.
+    pub whisper: f64,
+}
+
+impl std::fmt::Display for Stages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.language > 0.0 {
+            write!(f, "language {:.2}s, ", self.language)?;
+        }
+        write!(f, "detector {:.2}s, queue {:.2}s, whisper {:.2}s", self.detector, self.queue, self.whisper)
+    }
+}
+
+/// A model that has not been used goes cold: the system compresses its memory or moves it to the disk, and the
+/// next dictation waits while it comes back. Measured: 5 to 7.6 s for ten seconds of speech on a MacBook Air with
+/// 8 GB and a full swap file, against 0.75 s at its start-up test; 2 to 5 s for the first dictation after a few
+/// hours on a Mac with 24 GB, against 0.63 s when dictations follow one another (0.67 s after one to five
+/// minutes). Under this delay since its last use, the model is always taken as warm and left alone.
+pub const WARM_FOR: Duration = Duration::from_secs(30);
+
+/// What a wake-up of the model cost, in seconds, and how long the model had been left alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Woken {
+    pub unused: f64,
+    pub whisper: f64,
+    pub detector: f64,
 }
 
 pub struct WhisperEngine {
@@ -67,6 +106,9 @@ pub struct WhisperEngine {
     vad: Option<Mutex<WhisperVadContext>>,
     threads: usize,
     audio_context: AudioContext,
+    /// When Whisper last ran, whatever for. By the clock of the wall: the hours a computer sleeps count, and the
+    /// clock that measures durations stops during them.
+    last_used: Mutex<SystemTime>,
 }
 
 impl WhisperEngine {
@@ -103,6 +145,7 @@ impl WhisperEngine {
             vad,
             threads,
             audio_context: options.audio_context,
+            last_used: Mutex::new(SystemTime::now()),
         })
     }
 
@@ -129,8 +172,9 @@ impl WhisperEngine {
         // one, after a context that ends with dots, comes back as dots only.
         let speech = self.speech_only(samples);
         let samples = speech.as_deref().unwrap_or(samples);
+        let mut stages = Stages { detector: started.elapsed().as_secs_f64(), ..Stages::default() };
         if samples.is_empty() {
-            let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64() };
+            let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64(), stages };
             return Ok((String::new(), timing, language.to_string()));
         }
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
@@ -159,34 +203,87 @@ impl WhisperEngine {
         if !prompt.is_empty() {
             params.set_initial_prompt(prompt);
         }
+        let asked = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.full(params, samples).map_err(|e| EngineError::Whisper(format!("transcription failed: {e}")))?;
+        stages.queue = asked.elapsed().as_secs_f64();
+        let running = Instant::now();
+        let outcome = state.full(params, samples);
+        self.used_now();
+        outcome.map_err(|e| EngineError::Whisper(format!("transcription failed: {e}")))?;
         let mut text = String::new();
         for segment in state.as_iter() {
             if let Ok(part) = segment.to_str_lossy() {
                 text.push_str(&part);
             }
         }
-        let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64() };
+        stages.whisper = running.elapsed().as_secs_f64();
+        let timing = Timing { audio_seconds, seconds: started.elapsed().as_secs_f64(), stages };
         let used = whisper_rs::get_lang_str(state.full_lang_id_from_state()).unwrap_or(language).to_string();
         Ok((text.trim().to_string(), timing, used))
     }
 
-    /// Probability of each candidate language for this audio. Free detection sometimes picks the wrong language on
-    /// a short dictation (Dutch for French); restricted to the user's two or three languages, it cannot.
-    pub fn language_scores(&self, samples: &[f32], candidates: &[String]) -> Option<Vec<(String, f32)>> {
+    /// Probability of each candidate language for this audio, and what finding them cost. Free detection sometimes
+    /// picks the wrong language on a short dictation (Dutch for French); restricted to the user's two or three
+    /// languages, it cannot.
+    pub fn language_scores(&self, samples: &[f32], candidates: &[String]) -> Option<(Vec<(String, f32)>, Stages)> {
+        let asked = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let queue = asked.elapsed().as_secs_f64();
+        let running = Instant::now();
         state.pcm_to_mel(samples, self.threads).ok()?;
         let (_, probabilities) = state.lang_detect(0, self.threads).ok()?;
-        Some(
-            candidates
-                .iter()
-                .filter_map(|code| {
-                    let id = whisper_rs::get_lang_id(code)? as usize;
-                    probabilities.get(id).map(|p| (code.clone(), *p))
-                })
-                .collect(),
-        )
+        self.used_now();
+        let scores = candidates
+            .iter()
+            .filter_map(|code| {
+                let id = whisper_rs::get_lang_id(code)? as usize;
+                probabilities.get(id).map(|p| (code.clone(), *p))
+            })
+            .collect();
+        Some((scores, Stages { language: running.elapsed().as_secs_f64(), queue, ..Stages::default() }))
+    }
+
+    /// Brings the model back before it is needed: called when a dictation starts, so that the wait falls while the
+    /// person speaks and not after. `speech` is a few seconds of real voice. One pass of the encoder and one step
+    /// of the decoder (what choosing a language does): every weight is read, on the processor or the graphics card
+    /// the dictation will use, and no text is decoded, so the cost is bounded. Then the voice detector.
+    ///
+    /// Nothing is done, and `None` is returned, when the model was used less than `warm_for` ago, or is in use
+    /// right now. A chunk that arrives during the wake-up waits for its end (whisper.cpp cannot be stopped inside
+    /// the encoder), then runs on a warm model. On a cold model that wait is work the chunk would have done itself.
+    /// On a warm one it is lost, when the dictation is shorter than the wake-up: 0.46 s on an M4 Pro, but as long
+    /// as a short dictation on a processor alone. That is why `warm_for` grows with the cost of the wake-up on
+    /// this machine (`Transcriber::wake`).
+    pub fn wake(&self, speech: &[f32], warm_for: Duration) -> Option<Woken> {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        // A clock set back gives no duration: the model is then left alone, as it was before wake-ups existed.
+        let unused = self.last_used.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed().unwrap_or_default();
+        if unused < warm_for {
+            return None;
+        }
+        let started = Instant::now();
+        let woken = state.pcm_to_mel(speech, self.threads).and_then(|()| state.lang_detect(0, self.threads).map(|_| ()));
+        self.used_now();
+        // The model is free again before the detector runs: a chunk that is waiting starts at once.
+        drop(state);
+        if let Err(error) = woken {
+            log::warn!("the model could not be woken ({error}): the dictation will wake it");
+            return None;
+        }
+        let whisper = started.elapsed().as_secs_f64();
+        let started = Instant::now();
+        if let Some(Ok(mut vad)) = self.vad.as_ref().map(Mutex::try_lock) {
+            let _ = vad.detect_speech(speech);
+        }
+        Some(Woken { unused: unused.as_secs_f64(), whisper, detector: started.elapsed().as_secs_f64() })
+    }
+
+    fn used_now(&self) {
+        *self.last_used.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = SystemTime::now();
     }
 
     /// The speech of this audio, as whisper.cpp's `whisper_full` prepares it with `--vad`: that step is skipped by
@@ -363,6 +460,14 @@ mod tests {
         let end = keep_speech(&audio, &[(900.0, 1000.0)]);
         assert_eq!(end.len(), 15_999);
         assert!(keep_speech(&[], &[(0.0, 100.0)]).is_empty());
+    }
+
+    #[test]
+    fn the_stages_are_written_for_the_log() {
+        let one_language = Stages { detector: 0.04, queue: 0.0, whisper: 0.584, ..Stages::default() };
+        assert_eq!(one_language.to_string(), "detector 0.04s, queue 0.00s, whisper 0.58s");
+        let several = Stages { language: 0.31, queue: 4.9, ..one_language };
+        assert_eq!(several.to_string(), "language 0.31s, detector 0.04s, queue 4.90s, whisper 0.58s");
     }
 
     #[test]

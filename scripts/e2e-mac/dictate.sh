@@ -4,6 +4,9 @@
 #
 #   scripts/e2e-mac/dictate.sh <speech.wav> <seconds to hold the key> <folder with the model files>
 #
+# The model has just been loaded when the key is pressed, so it is taken as warm and not woken. To see the
+# wake-up in the log ("whisper woken"), run with PLUME_WAKE_AFTER=0.
+#
 # It runs Plume on a data folder of its own (never your data), with the right Command key as dictation key so
 # that an installed Plume listening to Fn is left alone. The terminal you run it from needs the Accessibility
 # permission (to press the key). It takes the keyboard focus for a few seconds: do not type meanwhile.

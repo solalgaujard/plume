@@ -72,6 +72,8 @@ Plume's log records lengths and timings, never the text of a dictation.
 
 Plume measures the machine at start-up and adapts: number of threads, a shorter Whisper window on slower machines,
 and with the "Automatic" setting a lighter model when the large one would make you wait more than 2.5 seconds.
+A model left unused goes cold on a machine short of memory: Plume wakes it when you start a dictation, while you
+speak.
 Measurements and method: [docs/benchmarks.md](docs/benchmarks.md). In short, on an Apple M4 Pro a six-second
 dictation is transcribed in about half a second; on a processor alone the large model needs about two seconds and
 makes half as many mistakes as the medium one.
@@ -119,13 +121,15 @@ Useful when working on the engine, without any window:
 cargo run --release -p plume-engine --bin plume-cli -- transcribe speech.wav --model ggml-base-q5_1.bin --lang en
 cargo run --release -p plume-engine --bin plume-cli -- dictate speech.wav --model … --vad …   # a whole dictation as the app runs it (cut at silences, chained)
 cargo run --release -p plume-engine --bin plume-cli -- bench folder-of-wav --model … --json out.json
+cargo run --release -p plume-engine --bin plume-cli -- wake speech.wav --model … --vad …   # what waking the model costs, and that it changes no text
 cargo run --release -p plume-engine --bin plume-cli -- fetch small models/     # download a model as the app does
 cargo run -p plume-platform --example probe -- 5      # what the platform layer sees on this machine
 ```
 
 Environment variables for testing: `PLUME_DATA_DIR` (keep all data in one folder; such a copy runs beside an
 installed Plume), `PLUME_FEED_WAV` (a WAV file takes the place of the microphone), `PLUME_PAGE` (open the window on a
-page), `PLUME_PILL_LIFT` (raise the pill). `PLUME_MODEL_MIRROR` replaces `https://huggingface.co` as the place the
+page), `PLUME_PILL_LIFT` (raise the pill), `PLUME_WAKE_AFTER` (seconds without a dictation after which the model is
+woken when one starts; 0 wakes it every time). `PLUME_MODEL_MIRROR` replaces `https://huggingface.co` as the place the
 models are downloaded from, for networks that cannot reach it (the files are verified by checksum either way).
 
 ## How it is built

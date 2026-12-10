@@ -7,6 +7,9 @@
 //!   plume-cli segments <file.wav> --model <path> --vad <path>   where the voice detector hears speech, and how loud
 //!   plume-cli bench <folder of wav> --model <path> [--vad <path>] [--lang fr] [--fitted <min frames>] [--cpu] [--json out.json]
 //!   plume-cli speed --model <path> [--vad <path>] [--cpu]      the start-up speed test of the app, on this machine
+//!   plume-cli wake <file.wav> --model <path> [--vad <path>] [--lang fr] [--cpu]
+//!                                                              what waking the model costs when it is warm, and the
+//!                                                              same dictation without and after a wake-up
 //!   plume-cli devices
 //!   plume-cli fetch <large|medium|small> <folder>              downloads a model and the voice detector as the app does
 
@@ -127,6 +130,46 @@ fn main() {
                 started.elapsed().as_secs_f64()
             );
         }
+        Some("wake") => {
+            // The wake-up the app runs when a dictation starts. A model cannot be made cold on demand: what is
+            // measured here is the cost of a wake-up on a warm model (the most a very short dictation can lose),
+            // and that a dictation gives the same text, as fast, after it.
+            use plume_engine::session::Transcribe;
+            let file = args.positional.get(1).unwrap_or_else(|| fail("wake <file.wav>"));
+            let model = args.model.clone().unwrap_or_else(|| fail("--model <path> is required"));
+            let samples = normalized(&audio::load_wav_16k(Path::new(file)).unwrap_or_else(|e| fail(&e.to_string())));
+            let transcriber = plume_engine::transcriber::Transcriber::new();
+            transcriber.load(&model, args.vad.as_deref(), args.options.use_gpu).unwrap_or_else(|e| fail(&e.to_string()));
+            let dictate = |label: &str| {
+                let started = std::time::Instant::now();
+                let transcript = transcriber.transcribe(&samples, &args.lang, &args.prompt).unwrap_or_else(|e| fail(&e.to_string()));
+                eprintln!("{label}: {:.2}s ({})", started.elapsed().as_secs_f64(), transcript.stages);
+                transcript.text
+            };
+            let before = dictate("dictation, no wake-up");
+            if transcriber.wake_after(std::time::Duration::from_secs(3600)).is_some() {
+                fail("a model that has just been used was woken");
+            }
+            for _ in 0..3 {
+                let woken = transcriber.wake_after(std::time::Duration::ZERO).unwrap_or_else(|| fail("the model was not woken"));
+                eprintln!("wake-up, warm model: whisper {:.2}s, detector {:.2}s", woken.whisper, woken.detector);
+            }
+            let after = dictate("dictation after a wake-up");
+            // A chunk that arrives while the model is being woken waits for it, and says so.
+            let waited = std::thread::scope(|scope| {
+                let waking = scope.spawn(|| transcriber.wake_after(std::time::Duration::ZERO));
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let text = dictate("dictation during a wake-up");
+                (waking.join().ok().flatten().is_some(), text)
+            });
+            transcriber.unload();
+            println!("{after}");
+            if before != after || before != waited.1 {
+                eprintln!("without a wake-up: {before}\nduring one: {}", waited.1);
+                fail("the wake-up changed the text of the dictation");
+            }
+            eprintln!("same text without, after and during a wake-up (woken while dictating: {})", waited.0);
+        }
         Some("transcribe") => {
             let file = args.positional.get(1).unwrap_or_else(|| fail("transcribe <file.wav>"));
             let engine = load(&args);
@@ -217,7 +260,7 @@ fn main() {
                 None => println!("{out}"),
             }
         }
-        _ => fail("usage: plume-cli transcribe|dictate|segments|bench|speed|fetch|devices … (see the top of plume-cli.rs)"),
+        _ => fail("usage: plume-cli transcribe|dictate|segments|bench|speed|wake|fetch|devices … (see the top of plume-cli.rs)"),
     }
 }
 

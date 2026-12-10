@@ -18,6 +18,7 @@ use plume_core::{chunker, spoken_language, text_rules, unicode, vocabulary_rank}
 
 use crate::cleanup::{self, CleanOutcome, CleanRequest, LlmSource};
 use crate::recordings::{Recordings, Writer};
+use crate::whisper::Stages;
 use crate::EngineError;
 
 const SAMPLE_RATE: usize = 16_000;
@@ -27,9 +28,22 @@ const MAX_CHUNK: usize = 29 * SAMPLE_RATE;
 const CUT_SEARCH_FROM: usize = 14 * SAMPLE_RATE;
 
 /// What transcribes audio. `language` is the setting as stored: one code, several joined by "+", or "auto".
-/// Returns the text and the language used.
 pub trait Transcribe: Send + Sync {
-    fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, String), EngineError>;
+    fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, EngineError>;
+}
+
+/// A chunk as it comes back: its text, the language used, and where the time went.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transcript {
+    pub text: String,
+    pub language: String,
+    pub stages: Stages,
+}
+
+impl Transcript {
+    pub fn new(text: impl Into<String>, language: impl Into<String>) -> Transcript {
+        Transcript { text: text.into(), language: language.into(), stages: Stages::default() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -296,9 +310,10 @@ fn attempt(audio: &[f32], ctx: &DictationContext, prompt: &str, transcriber: &dy
     for attempt in 1..=2 {
         let started = Instant::now();
         match transcriber.transcribe(audio, &ctx.settings.language, prompt) {
-            Ok((text, language)) => {
+            Ok(Transcript { text, language, stages }) => {
+                // The steps follow the total: when a machine is slow, they say where the time went.
                 log::debug!(
-                    "dictation {}: chunk of {}s transcribed in {:.2}s",
+                    "dictation {}: chunk of {}s transcribed in {:.2}s ({stages})",
                     ctx.sid,
                     audio.len() / SAMPLE_RATE,
                     started.elapsed().as_secs_f64()
@@ -422,13 +437,13 @@ mod tests {
     }
 
     impl Transcribe for FakeWhisper {
-        fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, String), EngineError> {
+        fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, EngineError> {
             if self.fail_always || self.fail_first.swap(false, Ordering::Relaxed) {
                 return Err(EngineError::Whisper("down".into()));
             }
             let mut prompts = self.prompts.lock().unwrap();
             prompts.push(prompt.to_string());
-            Ok((format!("partie {} de {} secondes", prompts.len(), samples.len() / SAMPLE_RATE), language.to_string()))
+            Ok(Transcript::new(format!("partie {} de {} secondes", prompts.len(), samples.len() / SAMPLE_RATE), language))
         }
     }
 
@@ -523,14 +538,14 @@ mod tests {
     }
 
     impl Transcribe for DottyWhisper {
-        fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<(String, String), EngineError> {
+        fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, EngineError> {
             self.prompts.lock().unwrap().push(prompt.to_string());
             let text = if chunker::rms(samples) < 0.05 || prompt.ends_with("...") {
                 "... ... ...".to_string()
             } else {
                 format!("parole de {} secondes", samples.len() / SAMPLE_RATE)
             };
-            Ok((text, language.to_string()))
+            Ok(Transcript::new(text, language))
         }
     }
 
@@ -562,9 +577,9 @@ mod tests {
     struct RoomWhisper;
 
     impl Transcribe for RoomWhisper {
-        fn transcribe(&self, samples: &[f32], language: &str, _: &str) -> Result<(String, String), EngineError> {
+        fn transcribe(&self, samples: &[f32], language: &str, _: &str) -> Result<Transcript, EngineError> {
             let text = if chunker::rms(samples) < 0.05 { "追いかけましょうか".to_string() } else { format!("parole de {} secondes", samples.len() / SAMPLE_RATE) };
-            Ok((text, language.to_string()))
+            Ok(Transcript::new(text, language))
         }
     }
 

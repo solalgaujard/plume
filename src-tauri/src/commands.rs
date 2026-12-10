@@ -326,8 +326,13 @@ pub fn report(plume: &Plume) -> String {
         lines.push(format!("  {:.0} s · {:.2} s · {:.2} s · {:.2} s", f("audio"), f("transcription"), f("ai"), f("total")));
     }
     lines.push(String::new());
-    lines.push(tr(lang, "Dernières erreurs :", "Last errors:").to_string());
+    lines.push(tr(lang, "Dernières transcriptions, étape par étape (journal) :", "Last transcriptions, step by step (log):").to_string());
     let since = Timestamp::now().adding(-7.0 * 86_400.0);
+    for (ts, message) in transcription_steps(&plume.log.recent(&[Level::Debug, Level::Info], Some(since), 2_000), 14) {
+        lines.push(format!("  {ts} {message}"));
+    }
+    lines.push(String::new());
+    lines.push(tr(lang, "Dernières erreurs :", "Last errors:").to_string());
     for entry in plume.log.recent(&[Level::Warning, Level::Error, Level::Fault], Some(since), 20) {
         let entry = entry.to_json();
         lines.push(format!("  {} [{}] {} {}", entry["ts"].as_str().unwrap_or_default(), entry["cat"].as_str().unwrap_or_default(), entry["msg"].as_str().unwrap_or_default(), entry["ctx"]));
@@ -335,9 +340,42 @@ pub fn report(plume: &Plume) -> String {
     lines.join("\n")
 }
 
+/// The log lines that say where the time of a transcription went: each chunk with its steps, each wake-up of the
+/// model. Durations only, never a text. `entries` and the result are most recent first.
+fn transcription_steps(entries: &[plume_core::log::Entry], limit: usize) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter(|e| e.msg.contains(" transcribed in ") || e.msg.starts_with("whisper woken"))
+        .take(limit)
+        .map(|e| (e.ts.clone(), e.msg.clone()))
+        .collect()
+}
+
 #[tauri::command]
 pub fn copy_report(app: AppHandle) {
     plume_platform::copy_to_clipboard(&report(&plume(&app)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plume_core::log::{Cat, Entry};
+
+    #[test]
+    fn the_report_keeps_the_lines_that_say_where_the_time_went() {
+        let entry = |ts: &str, msg: &str| Entry { ts: ts.into(), level: Level::Debug, cat: Cat::App, msg: msg.into(), at: String::new(), ctx: None };
+        let log = [
+            entry("5", "dictation ab12cd: text inserted in com.apple.Notes (42 chars, waited 0.71s)"),
+            entry("4", "dictation ab12cd transcribed: 10s of audio, 1 chunks, failed false, ai unused, 42 chars"),
+            entry("3", "dictation ab12cd: chunk of 10s transcribed in 0.66s (detector 0.04s, queue 0.00s, whisper 0.61s)"),
+            entry("2", "whisper woken in 5.20s after 1296s unused (whisper 5.10s, detector 0.10s)"),
+            entry("1", "dictation 99aa00: chunk of 4s transcribed in 0.58s (detector 0.02s, queue 0.00s, whisper 0.55s)"),
+        ];
+        let steps = transcription_steps(&log, 14);
+        assert_eq!(steps.iter().map(|(ts, _)| ts.as_str()).collect::<Vec<_>>(), ["3", "2", "1"]);
+        assert!(steps[1].1.starts_with("whisper woken"));
+        assert_eq!(transcription_steps(&log, 2).len(), 2);
+    }
 }
 
 #[tauri::command]

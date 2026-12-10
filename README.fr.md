@@ -72,7 +72,9 @@ Le journal de Plume note des longueurs et des durées, jamais le texte d'une dic
 
 Plume mesure la machine au démarrage et s'adapte : nombre de fils de calcul, fenêtre de Whisper raccourcie sur les
 machines lentes, et, avec le réglage « Automatique », un modèle plus léger quand le grand ferait attendre plus de
-2,5 secondes. Les mesures et la méthode : [docs/benchmarks.md](docs/benchmarks.md) (en anglais).
+2,5 secondes. Un modèle qui n'a pas servi depuis un moment refroidit sur une machine à court de mémoire : Plume le
+réveille dès que tu commences une dictée, pendant que tu parles. Les mesures et la méthode :
+[docs/benchmarks.md](docs/benchmarks.md) (en anglais).
 
 ## État
 

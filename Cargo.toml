@@ -4,7 +4,7 @@ members = ["crates/plume-core", "crates/plume-engine", "crates/plume-platform", 
 default-members = ["crates/plume-core", "crates/plume-engine", "crates/plume-platform", "src-tauri"]
 
 [workspace.package]
-version = "2.0.1"
+version = "2.0.2"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/solalgaujard/plume"

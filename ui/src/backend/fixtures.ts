@@ -6,7 +6,7 @@
  * - `vide`: first launch.
  * No real dictation and no real name here.
  */
-import type { AppRule, AppState, HistoryEntry, LifetimeStats, ModelInfo, ReviewState, Settings, Snippet, SystemInfo, WordFix } from './contract';
+import type { AppRule, AppState, HistoryEntry, LifetimeStats, ReviewState, Settings, Snippet, SystemInfo, WordFix } from './contract';
 
 export type DataSet = 'courant' | 'extreme' | 'vide';
 
@@ -72,24 +72,16 @@ function baseSettings(): Settings {
     idlePill: true,
     autoReview: true,
     seededDefaults: 2,
-    transcriptionModel: 'auto',
     interfaceLanguage: 'system',
   };
 }
-
-const models = (): ModelInfo[] => [
-  // Measured on a Mac with its graphics processor: Grand 0.56 s for a 6 s dictation.
-  { id: 'large', installed: true, sizeMB: 547, speed: 11 },
-  { id: 'medium', installed: false, sizeMB: 514, speed: null },
-  { id: 'small', installed: true, sizeMB: 181, speed: 30 },
-];
 
 export function system(platform: 'macos' | 'windows', glass: boolean): SystemInfo {
   const mac = platform === 'macos';
   return {
     platform,
     osVersion: mac ? 'macOS 26.1' : 'Windows 11 24H2',
-    version: '2.0.0 (1)',
+    version: '2.1.0',
     locale: 'fr-FR',
     glass: mac && glass,
     shortcuts: mac
@@ -111,8 +103,8 @@ export function system(platform: 'macos' | 'windows', glass: boolean): SystemInf
       { uid: 'builtin', name: mac ? 'Micro MacBook Pro' : 'Réseau de microphones' },
       { uid: 'usb-1', name: 'Shure MV7+' },
     ],
-    models: models(),
-    autoModel: 'large',
+    model: { name: 'Parakeet Ultra', megabytes: 491 },
+    languages: ['auto', 'ar', 'ca', 'ja', 'ko', 'tr', 'zh'],
     recordingsKept: 30,
     launchAtLogin: true,
     claudeCode: true,

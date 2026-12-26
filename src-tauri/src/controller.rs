@@ -24,8 +24,8 @@ use serde_json::json;
 use crate::state::{lock, Activity, Llms, Plume};
 
 pub enum Msg {
-    /// What the dictation key asks for.
-    Action(Action),
+    /// What the dictation key asks for, and when it was pressed.
+    Action(Action, Instant),
     /// A click on a zone of the pill: "start", "finish", "cancel", "dismiss".
     Pill(String),
     PasteLast { delay: Duration },
@@ -37,8 +37,9 @@ pub enum Msg {
     Delivered,
     /// Corrections learned by watching a hand edit.
     Learned(Vec<WordFix>),
-    /// Transcribe a kept recording again; the text goes to the clipboard.
-    Retranscribe(PathBuf),
+    /// Transcribe a kept recording. One that was `interrupted` (Plume or the machine stopped) goes to the history; one
+    /// chosen in the menu goes to the clipboard too.
+    Retranscribe { path: PathBuf, interrupted: bool },
     /// The dictation key changed in the settings.
     HotkeyChanged,
 }
@@ -92,7 +93,7 @@ pub fn input_handler(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) -> I
             log::info!("actions: {:?}", output.actions);
         }
         for action in output.actions {
-            plume.send(Msg::Action(action));
+            plume.send(Msg::Action(action, Instant::now()));
         }
         output.swallow
     })
@@ -166,17 +167,17 @@ impl Controller {
 
     fn handle(&mut self, message: Msg) {
         match message {
-            Msg::Action(Action::Begin { command, hands_free }) => self.begin(command, hands_free),
-            Msg::Action(Action::End) => self.finish(),
-            Msg::Action(Action::Cancel { silent }) => self.cancel(silent),
-            Msg::Action(Action::LockHandsFree) => {
+            Msg::Action(Action::Begin { command, hands_free }, pressed) => self.begin(command, hands_free, pressed),
+            Msg::Action(Action::End, _) => self.finish(),
+            Msg::Action(Action::Cancel { silent }, _) => self.cancel(silent),
+            Msg::Action(Action::LockHandsFree, _) => {
                 if self.session.is_some() {
                     self.hands_free = true;
                     self.reveal();
                     self.plume.pill.listening(&self.plume, true, self.is_command, self.started_ms);
                 }
             }
-            Msg::Action(Action::SwitchToCommand) => {
+            Msg::Action(Action::SwitchToCommand, _) => {
                 if self.session.is_some() && !self.is_command {
                     self.is_command = true;
                     if !self.reveal_pending {
@@ -184,7 +185,7 @@ impl Controller {
                     }
                 }
             }
-            Msg::Action(Action::PasteLast) => self.paste_last(Duration::ZERO),
+            Msg::Action(Action::PasteLast, _) => self.paste_last(Duration::ZERO),
             Msg::PasteLast { delay } => self.paste_last(delay),
             Msg::Pill(action) => self.pill(&action),
             Msg::Reveal(generation) => {
@@ -203,7 +204,7 @@ impl Controller {
                 self.notify();
             }
             Msg::Learned(fixes) => self.learned(&fixes),
-            Msg::Retranscribe(path) => self.retranscribe(path),
+            Msg::Retranscribe { path, interrupted } => self.retranscribe(path, interrupted),
             Msg::HotkeyChanged => lock(&self.machine).forget(),
         }
     }
@@ -213,7 +214,7 @@ impl Controller {
         match action {
             "start" => {
                 if self.session.is_none() {
-                    self.begin(false, true);
+                    self.begin(false, true, Instant::now());
                     if self.session.is_some() {
                         lock(&self.machine).enter_hands_free();
                     }
@@ -246,26 +247,33 @@ impl Controller {
         });
     }
 
-    fn begin(&mut self, command: bool, hands_free: bool) {
+    fn begin(&mut self, command: bool, hands_free: bool, pressed: Instant) {
         if self.session.is_some() {
             return;
         }
         let plume = self.plume.clone();
         let lang = self.lang();
         crate::learner::stop(&plume);
-        if plume_platform::permission(PermissionKind::Microphone) != Permission::Granted {
-            plume.pill.flash(
-                &plume,
-                tr(lang, "Micro non autorisé : Réglages > Confidentialité", "Microphone not allowed: Settings > Privacy"),
-                true,
-                2.4,
-            );
+        let refused = if plume_platform::permission(PermissionKind::Microphone) != Permission::Granted {
             plume_platform::request_permission(PermissionKind::Microphone);
+            Some(tr(lang, "Micro non autorisé : Réglages > Confidentialité", "Microphone not allowed: Settings > Privacy").to_string())
+        } else if !plume.transcriber.has_model() {
+            Some(lock(&plume.readiness).text(lang))
+        } else {
+            None
+        };
+        if let Some(why) = refused {
+            plume.pill.flash(&plume, &why, true, 2.4);
             lock(&self.machine).reset();
             return;
         }
-        let mut settings = plume.settings();
-        settings.vocabulary = plume.vocabulary_for_whisper(&settings.vocabulary);
+        let settings = plume.settings();
+        // The microphone before anything else: what is said while it opens is lost.
+        // `PLUME_FEED_WAV`: a file takes its place (end-to-end tests, machines without one).
+        let recorder = match std::env::var_os("PLUME_FEED_WAV") {
+            Some(file) => Recorder::open_file(std::path::Path::new(&file)),
+            None => Recorder::open(settings.microphone_uid.clone()),
+        };
         let front = plume_platform::front_app();
         let style = style_for(&front, &settings, plume.os);
         let sid: String = plume_core::json::uuid_string(&uuid_v4()).chars().take(6).collect::<String>().to_lowercase();
@@ -279,26 +287,17 @@ impl Controller {
             sid: sid.clone(),
             interface: lang,
         };
-        let services = Services { transcriber: plume.transcriber.clone(), llms: Arc::new(Llms { plume: Arc::downgrade(&plume) }) };
-        let session = Arc::new(DictationSession::new(ctx, services, Some(&plume.recordings)));
+        let session = Arc::new(DictationSession::new(ctx, services(&plume), Some(&plume.recordings)));
         let (for_samples, for_level, app) = (session.clone(), plume.clone(), plume.app.clone());
-        let on_samples = move |samples: Vec<f32>| for_samples.append(&samples);
-        let on_level = move |level: f32| for_level.pill.push_level(&app, level);
-        // `PLUME_FEED_WAV`: a file takes the place of the microphone (end-to-end tests, machines without one).
-        let recorder = match std::env::var_os("PLUME_FEED_WAV") {
-            Some(file) => Recorder::start_from_file(std::path::Path::new(&file), on_samples, on_level),
-            None => Recorder::start(settings.microphone_uid.as_deref(), on_samples, on_level),
-        };
-        let recorder = match recorder {
-            Ok(recorder) => recorder,
-            Err(error) => {
-                log::error!("microphone unavailable: {error}");
-                session.cancel();
-                plume.pill.flash(&plume, tr(lang, "Micro indisponible", "Microphone unavailable"), true, 2.4);
-                lock(&self.machine).reset();
-                return;
-            }
-        };
+        let opened = recorder.deliver(move |samples| for_samples.append(&samples), move |level| for_level.pill.push_level(&app, level));
+        if let Err(error) = opened {
+            log::error!("microphone unavailable: {error}");
+            session.cancel();
+            plume.pill.flash(&plume, tr(lang, "Micro indisponible", "Microphone unavailable"), true, 2.4);
+            lock(&self.machine).reset();
+            return;
+        }
+        let opening = pressed.elapsed().as_millis();
         self.session = Some(session);
         self.recorder = Some(recorder);
         self.is_command = command;
@@ -311,10 +310,9 @@ impl Controller {
         if (settings.auto_learn || settings.smart_spacing) && front.pid != 0 {
             self.keep_awake(front.pid);
         }
-        log::info!("dictation {sid} started in {} (style {style:?}, command {command}, hands-free {hands_free})", front.id);
+        log::info!("dictation {sid} started in {} (style {style:?}, command {command}, hands-free {hands_free}), microphone open after {opening} ms", front.id);
         crate::pill::place(&plume.app);
-        // Recording starts at once (no syllable lost), but the pill and the sound only come after 0.18 s:
-        // a simple press of the key does nothing visible.
+        // The pill and the sound come a little later: a key that is only brushed shows nothing.
         self.after(Duration::from_millis(if hands_free { 0 } else { 180 }), Msg::Reveal(self.generation));
         self.after(Duration::from_secs_f64(dictation_policy::MAX_DURATION), Msg::MaxDuration(self.generation));
         self.notify();
@@ -346,10 +344,9 @@ impl Controller {
             return;
         }
         self.reveal_pending = false;
-        // The model may have gone cold since the last dictation: it is brought back now, while the person speaks.
-        // Not at the press itself: a key that was only brushed wakes nothing.
+        // The model loads while the person speaks. Not at the press: a key that is only brushed loads nothing.
         let transcriber = self.plume.transcriber.clone();
-        std::thread::spawn(move || transcriber.wake());
+        std::thread::spawn(move || transcriber.prepare());
         let settings = self.plume.settings();
         self.plume.pill.listening(&self.plume, self.hands_free, self.is_command, self.started_ms);
         if settings.sounds {
@@ -367,10 +364,12 @@ impl Controller {
         }
     }
 
-    fn stop_capture(&mut self) {
-        self.recorder = None; // dropping it stops the microphone
+    /// Closes the microphone. Returns the seconds of sound it lost.
+    fn stop_capture(&mut self) -> f64 {
+        let lost = self.recorder.take().map_or(0.0, Recorder::stop);
         self.reveal_pending = false;
         plume_platform::restore_volume();
+        lost
     }
 
     fn cancel(&mut self, silent: bool) {
@@ -394,7 +393,7 @@ impl Controller {
         }
         log::info!("dictation {} cancelled, kept ({duration:.0}s of audio)", session.ctx.sid);
         let lang = self.lang();
-        let shortcut = if plume.os == Os::MacOS { "Ctrl+Cmd+V" } else { "Alt+Shift+V" };
+        let shortcut = paste_last_shortcut(plume.os);
         plume.pill.flash(
             &plume,
             &match lang {
@@ -423,15 +422,26 @@ impl Controller {
     fn finish(&mut self) {
         let Some(session) = self.session.take() else { return };
         let plume = self.plume.clone();
-        self.stop_capture();
+        let stopped = Instant::now();
+        let lost = self.stop_capture();
         let command = self.is_command;
         self.is_command = false;
         self.hands_free = false;
-        if !dictation_policy::is_dictation(session.duration()) {
+        let duration = session.duration();
+        if !dictation_policy::is_dictation(duration) {
             session.cancel();
-            plume.pill.rest(&plume);
+            let held = now_ms().saturating_sub(self.started_ms);
+            log::info!("dictation {} dropped: {duration:.2}s of sound in {held} ms", session.ctx.sid);
+            if held > 1000 {
+                plume.pill.flash(&plume, tr(self.lang(), "Le micro n'a envoyé aucun son", "The microphone sent no sound"), true, 2.4);
+            } else {
+                plume.pill.rest(&plume);
+            }
             self.notify();
             return;
+        }
+        if lost > 0.0 {
+            log::warn!("dictation {}: the microphone lost {lost:.2}s of {duration:.0}s", session.ctx.sid);
         }
         if plume.settings().sounds {
             sounds::play(Sound::Stop);
@@ -439,10 +449,9 @@ impl Controller {
         plume.pill.processing(&plume, command);
         self.processing += 1;
         self.notify();
-        let stopped = Instant::now();
         std::thread::spawn(move || {
             let result = session.finish("");
-            deliver(&plume, &result, &session.ctx, command, stopped);
+            deliver(&plume, &result, &session.ctx, command, stopped, lost);
             plume.send(Msg::Delivered);
         });
     }
@@ -458,7 +467,7 @@ impl Controller {
         self.plume.pill.flash(&self.plume, &text, false, 2.2);
     }
 
-    fn retranscribe(&mut self, path: PathBuf) {
+    fn retranscribe(&mut self, path: PathBuf, interrupted: bool) {
         let plume = self.plume.clone();
         let lang = self.lang();
         let samples = plume_engine::audio::load_wav_16k(&path).unwrap_or_default();
@@ -471,38 +480,27 @@ impl Controller {
         let ctx = DictationContext {
             style: style_for(&front, &settings, plume.os),
             settings,
-            app_name: front.name.clone(),
-            app_id: front.id.clone(),
+            app_name: front.name,
+            app_id: front.id,
             command: false,
             window_title: String::new(),
-            sid: "retranscription".into(),
+            sid: "again".into(),
             interface: lang,
         };
         plume.pill.processing(&plume, false);
         self.processing += 1;
         self.notify();
         std::thread::spawn(move || {
-            let services = Services { transcriber: plume.transcriber.clone(), llms: Arc::new(Llms { plume: Arc::downgrade(&plume) }) };
-            let session = DictationSession::new(ctx, services, None);
+            let session = DictationSession::new(ctx, services(&plume), None);
             for block in samples.chunks(16_000) {
                 session.append(block);
             }
             let result = session.finish("");
-            if result.text.is_empty() {
-                let (text, error) = if result.failed {
-                    (tr(lang, "Transcription impossible : Whisper ne répond pas", "Transcription failed: Whisper does not answer"), true)
-                } else {
-                    (tr(lang, "Rien entendu", "Nothing heard"), false)
-                };
-                plume.pill.flash(&plume, text, error, 2.4);
+            let (say, error) = if result.failed {
+                (tr(lang, "Transcription ratée, audio gardé", "Transcription failed, audio kept").to_string(), true)
+            } else if result.text.is_empty() {
+                (tr(lang, "Rien entendu", "Nothing heard").to_string(), false)
             } else {
-                plume_platform::copy_to_clipboard(&result.text);
-                let paste = if plume.os == Os::MacOS { "Cmd+V" } else { "Ctrl+V" };
-                let text = match lang {
-                    Lang::Fr => format!("Texte copié : {paste} pour coller"),
-                    Lang::En => format!("Text copied: {paste} to paste"),
-                };
-                plume.pill.flash(&plume, &text, false, 3.0);
                 let entry = HistoryEntry::new(
                     Timestamp::now(),
                     &session.ctx.app_name,
@@ -513,10 +511,27 @@ impl Controller {
                     HistoryEntry::RETRANSCRIPTION_ENGINE,
                 );
                 add_to_history(&plume, entry);
-            }
+                if interrupted {
+                    let shortcut = paste_last_shortcut(plume.os);
+                    (lang.pick(&format!("Dictée interrompue retrouvée : {shortcut} pour la coller"), &format!("Interrupted dictation recovered: {shortcut} to paste it")).into(), false)
+                } else {
+                    plume_platform::copy_to_clipboard(&result.text);
+                    let paste = if plume.os == Os::MacOS { "Cmd+V" } else { "Ctrl+V" };
+                    (lang.pick(&format!("Texte copié : {paste} pour coller"), &format!("Text copied: {paste} to paste")).into(), false)
+                }
+            };
+            plume.pill.flash(&plume, &say, error, if interrupted { 8.0 } else { 3.0 });
             plume.send(Msg::Delivered);
         });
     }
+}
+
+fn services(plume: &Arc<Plume>) -> Services {
+    Services { transcriber: plume.transcriber.clone(), llms: Arc::new(Llms { plume: Arc::downgrade(plume) }), is_ordinary: plume_platform::is_ordinary_word }
+}
+
+fn paste_last_shortcut(os: Os) -> &'static str {
+    if os == Os::MacOS { "Ctrl+Cmd+V" } else { "Alt+Shift+V" }
 }
 
 fn uuid_v4() -> uuid::Uuid {
@@ -544,7 +559,7 @@ pub fn add_to_history(plume: &Arc<Plume>, entry: HistoryEntry) {
 }
 
 /// The end of a dictation: command mode if asked, insertion, what to tell the user, history.
-fn deliver(plume: &Arc<Plume>, result: &DictationResult, ctx: &DictationContext, command: bool, stopped: Instant) {
+fn deliver(plume: &Arc<Plume>, result: &DictationResult, ctx: &DictationContext, command: bool, stopped: Instant, lost: f64) {
     let lang = plume.lang();
     if result.failed && result.text.is_empty() {
         log::error!("dictation {} without text: transcription failed, audio kept", ctx.sid);
@@ -587,7 +602,10 @@ fn deliver(plume: &Arc<Plume>, result: &DictationResult, ctx: &DictationContext,
     if settings.auto_learn && !command {
         crate::learner::watch(plume, &text);
     }
-    if result.ai_problem && ctx.settings.polish(ctx.style) {
+    if lost > 1.0 {
+        let text = lang.pick(&format!("Le micro a sauté {lost:.0} s : relis le texte"), &format!("The microphone skipped {lost:.0} s: check the text")).to_string();
+        plume.pill.flash(plume, &text, true, 4.0);
+    } else if result.ai_problem && ctx.settings.polish(ctx.style) {
         // A more professional tone was asked but the AI was set aside: say so, instead of pasting the raw text silently.
         plume.pill.flash(
             plume,
@@ -617,7 +635,6 @@ fn deliver(plume: &Arc<Plume>, result: &DictationResult, ctx: &DictationContext,
         timings.truncate(20);
     }
     add_to_history(plume, entry);
-    plume.refresh_vocabulary_rank();
 }
 
 #[cfg(test)]

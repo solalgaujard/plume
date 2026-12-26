@@ -1,9 +1,9 @@
 //! The state of the running app, shared by the windows, the menu bar and the dictation controller, and the
 //! JSON it gives to the interface (the shapes are those of `ui/src/backend/contract.ts`).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -12,12 +12,11 @@ use plume_core::history::HistoryStore;
 use plume_core::lang::{Lang, Os};
 use plume_core::log::Log;
 use plume_core::persistence::Persistence;
-use plume_core::settings::{Engine, Settings, SettingsStore, TranscriptionModel};
-use plume_core::whisper_state::WhisperState;
-use plume_core::{review, vocabulary_rank};
+use plume_core::review;
+use plume_core::settings::{Engine, Settings, SettingsStore, AUTO};
 use plume_engine::cleanup::LlmSource;
 use plume_engine::llm::{self, ClaudeApiLlm, ClaudeCodeLlm, Llm, LocalLlm};
-use plume_engine::models::{Model, ModelStore};
+use plume_engine::models::{Model, ModelStore, OTHER_LANGUAGES};
 use plume_engine::recordings::Recordings;
 use plume_engine::transcriber::Transcriber;
 use plume_platform::{Hotkey, InputListener, Permission, PermissionKind};
@@ -27,6 +26,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::controller::Msg;
 use crate::paths::Paths;
 use crate::pill::Pill;
+use crate::setup::Readiness;
 
 pub const CONTRACT_VERSION: u32 = 1;
 const KEYRING_SERVICE: &str = "Plume";
@@ -51,16 +51,9 @@ pub struct Plume {
     pub review: Mutex<review::State>,
     pub review_running: AtomicBool,
     pub transcriber: Arc<Transcriber>,
-    pub transcription: Mutex<WhisperState>,
-    /// The model in memory, and the model `auto` settled on for this machine.
-    pub loaded_model: Mutex<Option<Model>>,
-    pub auto_model: Mutex<Model>,
-    /// `auto` already stepped down to a lighter model on this machine: it does not step up again by itself.
-    pub auto_settled: AtomicBool,
+    pub readiness: Mutex<Readiness>,
     /// Counts the calls to `setup::prepare`: only the latest one keeps running.
-    pub prepare_run: std::sync::atomic::AtomicU64,
-    /// Seconds of audio transcribed per second, measured on this machine, per model.
-    pub speeds: Mutex<HashMap<&'static str, f64>>,
+    pub prepare_run: AtomicU64,
     pub models: ModelStore,
     pub recordings: Recordings,
     pub control: Mutex<Option<Sender<Msg>>>,
@@ -69,8 +62,6 @@ pub struct Plume {
     /// Stage timings of the last dictations, most recent first.
     pub timings: Mutex<VecDeque<Value>>,
     pub pill: Pill,
-    /// Whisper only reads about fifty words: (the vocabulary this order was computed for, the order).
-    pub prompt_vocabulary: Mutex<(Vec<String>, Vec<String>)>,
 }
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -109,44 +100,6 @@ impl Plume {
         Hotkey::for_this_system(self.settings().hotkey.raw())
     }
 
-    /// The vocabulary in the order Whisper should read it: the words that come back in recent dictations first.
-    pub fn vocabulary_for_whisper(&self, vocabulary: &[String]) -> Vec<String> {
-        let ranked = lock(&self.prompt_vocabulary);
-        if ranked.0 == vocabulary {
-            ranked.1.clone()
-        } else {
-            vocabulary.to_vec()
-        }
-    }
-
-    /// Recomputes that order in the background after a dictation.
-    pub fn refresh_vocabulary_rank(self: &Arc<Self>) {
-        let vocabulary = self.settings().vocabulary;
-        if vocabulary.len() <= vocabulary_rank::PROMPT_SIZE {
-            return;
-        }
-        let texts: Vec<String> = lock(&self.history).items().iter().take(300).map(|e| e.text.clone()).collect();
-        let plume = self.clone();
-        std::thread::spawn(move || {
-            let order = vocabulary_rank::ordered(&vocabulary, &texts);
-            *lock(&plume.prompt_vocabulary) = (vocabulary, order);
-        });
-    }
-
-    // -----------------------------------------------------------------------------------------------------------
-    // Models
-    // -----------------------------------------------------------------------------------------------------------
-
-    /// The model the settings ask for (`auto`: the one settled on for this machine).
-    pub fn wanted_model(&self) -> Model {
-        match self.settings().transcription_model {
-            TranscriptionModel::Auto => *lock(&self.auto_model),
-            TranscriptionModel::Large => Model::LargeTurbo,
-            TranscriptionModel::Medium => Model::Small,
-            TranscriptionModel::Small => Model::Base,
-        }
-    }
-
     // -----------------------------------------------------------------------------------------------------------
     // Secrets
     // -----------------------------------------------------------------------------------------------------------
@@ -181,11 +134,10 @@ impl Plume {
     }
 
     pub fn status_json(&self) -> Value {
-        let transcription = match &*lock(&self.transcription) {
-            WhisperState::Loading => json!({ "state": "loading" }),
-            WhisperState::Downloading { percent } => json!({ "state": "downloading", "percent": percent }),
-            WhisperState::Ready => json!({ "state": "ready" }),
-            WhisperState::Failed(message) => json!({ "state": "failed", "message": message }),
+        let transcription = match &*lock(&self.readiness) {
+            Readiness::Downloading { percent } => json!({ "state": "downloading", "percent": percent }),
+            Readiness::Ready => json!({ "state": "ready" }),
+            Readiness::Failed(message) => json!({ "state": "failed", "message": message }),
         };
         let mut permissions = json!({ "microphone": self.permission(PermissionKind::Microphone) });
         if self.os == Os::MacOS {
@@ -231,18 +183,7 @@ impl Plume {
                 json!({ "id": h.key(), "keys": keys, "commandModifier": command })
             })
             .collect();
-        let speeds = lock(&self.speeds);
-        let models: Vec<Value> = Model::ALL
-            .iter()
-            .map(|m| {
-                json!({
-                    "id": m.key(),
-                    "installed": self.models.has(&m.file()),
-                    "sizeMB": m.file().size / 1_000_000,
-                    "speed": speeds.get(m.key()),
-                })
-            })
-            .collect();
+        let model = Model::for_language(&self.settings().language);
         let microphones: Vec<Value> =
             plume_engine::audio::input_devices().into_iter().map(|d| json!({ "uid": d.id, "name": d.name })).collect();
         json!({
@@ -259,8 +200,8 @@ impl Plume {
             "hotkeys": hotkeys,
             "permissions": if mac { json!(["microphone", "accessibility"]) } else { json!(["microphone"]) },
             "microphones": microphones,
-            "models": models,
-            "autoModel": lock(&self.auto_model).key(),
+            "model": { "name": model.name(), "megabytes": model.megabytes() },
+            "languages": std::iter::once(AUTO).chain(OTHER_LANGUAGES).collect::<Vec<_>>(),
             "recordingsKept": self.recordings.list().len(),
             "launchAtLogin": crate::commands::launch_at_login(&self.app),
             "claudeCode": llm::claude_binary().is_some(),

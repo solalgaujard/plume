@@ -155,10 +155,6 @@ function createMock(): Backend {
     },
     copy_report: () => undefined,
     open_folder: () => undefined,
-    download_model: ({ id }) => {
-      state.system = { ...state.system, models: state.system.models.map((m) => (m.id === id ? { ...m, installed: true, speed: 22 } : m)) };
-      emit('system_changed', state.system);
-    },
   };
 
   return {

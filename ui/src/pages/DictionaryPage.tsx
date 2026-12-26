@@ -10,7 +10,7 @@ import { scenario } from '../dev/options';
 import { useI18n, type MessageKey } from '../i18n';
 import * as F from '../lib/formats';
 import { useProgressive } from '../lib/progressive';
-import { PROMPT_SIZE, newId } from '../lib/settings';
+import { newId } from '../lib/settings';
 import { FixText } from './FixText';
 
 type Tab = 'words' | 'fixes';
@@ -114,7 +114,6 @@ export function DictionaryPage() {
               </DictRow>
             ))}
           </ul>
-          {vocabulary.length > PROMPT_SIZE && !needle && <p className="ruled-footer">{t('dict.promptSize', { n: PROMPT_SIZE })}</p>}
         </div>
       </div>
     );

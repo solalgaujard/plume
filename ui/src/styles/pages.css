@@ -769,20 +769,6 @@
   color: var(--faint);
 }
 
-/* ─── Settings ────────────────────────────────────────────────────────────────────────────────────────────── */
-
-.model-setting {
-  flex-wrap: wrap;
-}
-.model-now {
-  color: var(--faint);
-  font-variant-numeric: tabular-nums;
-}
-.model-control {
-  display: flex;
-  gap: 8px;
-}
-
 /* ─── Diagnostics ─────────────────────────────────────────────────────────────────────────────────────────── */
 
 .fact {

@@ -1,10 +1,9 @@
 //! The feather in the menu bar (the notification area on Windows) and its menu: paste or correct the last
-//! dictation, copy a recent one, transcribe a recording again, language, open the window.
+//! dictation, copy a recent one, transcribe a recording again, open the window.
 
 use plume_core::date::Timestamp;
-use plume_core::spoken_language;
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Wry};
 
@@ -32,7 +31,6 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let plume = plume(app);
     let lang = plume.lang();
     let t = |fr: &'static str, en: &'static str| lang.pick(fr, en);
-    let settings = plume.settings();
     let now = Timestamp::now();
 
     let history = lock(&plume.history);
@@ -56,14 +54,6 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         again = again.item(&MenuItemBuilder::with_id(format!("again:{index}"), title).build(app)?);
     }
 
-    let mut language = SubmenuBuilder::new(app, t("Langue dictée", "Spoken language"));
-    for (code, _, _) in spoken_language::CHOICES {
-        let item = CheckMenuItemBuilder::with_id(format!("lang:{code}"), spoken_language::label(code, lang))
-            .checked(settings.language == *code)
-            .build(app)?;
-        language = language.item(&item);
-    }
-
     MenuBuilder::new(app)
         .item(&MenuItemBuilder::with_id("open", t("Ouvrir Plume", "Open Plume")).build(app)?)
         .separator()
@@ -71,8 +61,6 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&MenuItemBuilder::with_id("correct", t("Corriger la dernière dictée…", "Correct the last dictation…")).enabled(has_last).build(app)?)
         .item(&recent.enabled(!recent_empty).build()?)
         .item(&again.enabled(!recordings.is_empty()).build()?)
-        .separator()
-        .item(&language.build()?)
         .separator()
         .item(&PredefinedMenuItem::quit(app, Some(t("Quitter Plume", "Quit Plume")))?)
         .build()
@@ -90,7 +78,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Rebuilds the menu: the history, the recordings or the language changed.
+/// Rebuilds the menu: the history or the recordings changed.
 pub fn refresh(app: &AppHandle) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
@@ -133,13 +121,8 @@ fn on_menu(app: &AppHandle, id: &str) {
         }
         ("again", index) => {
             if let Some(recording) = index.parse::<usize>().ok().and_then(|i| plume.recordings.list().into_iter().nth(i)) {
-                plume.send(Msg::Retranscribe(recording.path));
+                plume.send(Msg::Retranscribe { path: recording.path, interrupted: false });
             }
-        }
-        ("lang", code) => {
-            lock(&plume.settings).update(|s| s.language = code.to_string());
-            plume.emit("settings_changed", plume.settings().to_json());
-            refresh(app);
         }
         _ => {}
     }

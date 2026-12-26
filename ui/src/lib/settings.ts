@@ -4,9 +4,6 @@ export const STYLES: Style[] = ['code', 'chat', 'email', 'neutral'];
 export type Tone = 'none' | 'faithful' | 'polished';
 export const TONES: Tone[] = ['none', 'faithful', 'polished'];
 
-/** Whisper reads about fifty words of the dictionary per dictation. */
-export const PROMPT_SIZE = 55;
-
 /** The tone of a style, read from `aiForStyle` and `polishForStyle` (Settings.tone(for:)). */
 export function toneFor(s: Settings, style: Style): Tone {
   if (s.aiForStyle[style] === false) return 'none';
@@ -28,7 +25,7 @@ export function toggledAppearance(current: Settings['appearance'], systemIsDark:
   return wantDark ? 'dark' : 'light';
 }
 
-/** New identifier, uppercase like Swift's UUID encoding. */
+/** New identifier, written as the engine writes them. */
 export function newId(): string {
   return crypto.randomUUID().toUpperCase();
 }

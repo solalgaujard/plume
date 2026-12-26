@@ -1,20 +1,27 @@
-//! Microphone capture, converted on the fly to 16 kHz mono f32 (what Whisper reads).
+//! Microphone capture, converted on the fly to what the models read: 16 kHz, mono.
 //!
-//! The stream lives on its own thread: on macOS an audio stream cannot move between threads, and the app
-//! starts and stops recordings from wherever a key press lands.
+//! The system calls the microphone's callback on a thread that must never wait: a lock, a disk write or a page of
+//! memory to find, and the sound of that moment is lost. So the callback only copies the sound into a buffer
+//! reserved beforehand, and a thread of ours does the rest.
 
 use std::path::Path;
-use std::sync::mpsc;
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamInstant};
+use plume_speech::SAMPLE_RATE;
+use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::resample::{downmix, resample_all, Resampler};
 use crate::EngineError;
 
-pub const SAMPLE_RATE: u32 = 16_000;
+/// Sound the buffer can hold while our thread is kept waiting, in seconds.
+const BUFFERED: usize = 10;
+/// How often our thread empties the buffer.
+const PACE: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InputDevice {
@@ -36,143 +43,222 @@ pub fn input_devices() -> Vec<InputDevice> {
         .collect()
 }
 
-/// A recording in progress. Dropping it stops the microphone.
+type OnSamples = Box<dyn FnMut(Vec<f32>) + Send>;
+type OnLevel = Box<dyn FnMut(f32) + Send>;
+
+/// A microphone in use. Dropping it closes the microphone.
 pub struct Recorder {
-    stop: Option<mpsc::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    opened: Receiver<Result<(), EngineError>>,
+    listeners: Sender<(OnSamples, OnLevel)>,
+    stop: Sender<()>,
+    /// Receives the seconds of sound the microphone lost, once everything it caught has been delivered.
+    finished: Receiver<f64>,
 }
 
 impl Recorder {
-    /// Opens the microphone (`device_id` from the settings, or the system default) and starts capturing.
-    /// Both callbacks run on the audio thread: `on_samples` with each converted block, `on_level` with a
-    /// level between 0 and 1. They must return quickly.
-    pub fn start(
-        device_id: Option<&str>,
-        on_samples: impl FnMut(Vec<f32>) + Send + 'static,
-        on_level: impl FnMut(f32) + Send + 'static,
-    ) -> Result<Recorder, EngineError> {
-        let wanted = device_id.map(str::to_string);
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), EngineError>>();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let thread = std::thread::Builder::new()
-            .name("plume-microphone".into())
-            .spawn(move || match open(wanted.as_deref(), on_samples, on_level) {
-                Ok(stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    // Keep the stream alive until `stop` (or until the recorder is dropped).
-                    let _ = stop_rx.recv();
-                    drop(stream);
-                }
-                Err(error) => {
-                    let _ = ready_tx.send(Err(error));
-                }
-            })
-            .map_err(EngineError::Io)?;
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) => Ok(Recorder { stop: Some(stop_tx), thread: Some(thread) }),
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(EngineError::Audio("the microphone did not start in time".into())),
-        }
+    /// Opens the microphone (`device_id` from the settings, or the system's) and returns at once: the sound is kept
+    /// from the first moment, even if `deliver` comes a little later.
+    pub fn open(device_id: Option<String>) -> Recorder {
+        Recorder::start(move || open_microphone(device_id.as_deref()))
     }
 
-    /// Plays a WAV file into the callbacks at the pace of a microphone, instead of opening one. For tests on
-    /// machines without a microphone (continuous integration) and for end-to-end checks of a dictation.
-    pub fn start_from_file(
-        path: &Path,
-        mut on_samples: impl FnMut(Vec<f32>) + Send + 'static,
-        mut on_level: impl FnMut(f32) + Send + 'static,
-    ) -> Result<Recorder, EngineError> {
-        let samples = load_wav_16k(path)?;
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let thread = std::thread::Builder::new()
-            .name("plume-file-microphone".into())
-            .spawn(move || {
-                // Blocks of 20 ms, like a sound card. After the file, silence until stopped.
-                let block = SAMPLE_RATE as usize / 50;
-                let mut position = 0;
-                let mut meter = LevelMeter::default();
-                loop {
-                    match stop_rx.recv_timeout(Duration::from_millis(20)) {
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        _ => return,
-                    }
-                    let end = (position + block).min(samples.len());
-                    let mut chunk = samples[position..end].to_vec();
-                    chunk.resize(block, 0.0);
-                    position = end;
-                    if let Some(level) = meter.feed(&chunk) {
-                        on_level(level);
-                    }
-                    on_samples(chunk);
-                }
-            })
-            .map_err(EngineError::Io)?;
-        Ok(Recorder { stop: Some(stop_tx), thread: Some(thread) })
+    /// Plays a WAV file at the pace of a microphone, then silence. For tests, on machines without a microphone.
+    pub fn open_file(path: &Path) -> Recorder {
+        let path = path.to_path_buf();
+        Recorder::start(move || play_file(&path))
     }
 
-    pub fn stop(mut self) {
-        self.shut_down();
+    fn start(open: impl FnOnce() -> Result<Input, EngineError> + Send + 'static) -> Recorder {
+        let (opened_tx, opened) = mpsc::channel();
+        let (listeners, listeners_rx) = mpsc::channel();
+        let (stop, stop_rx) = mpsc::channel();
+        let (finished_tx, finished) = mpsc::channel();
+        // The thread that opens the microphone keeps it: on macOS a stream cannot change thread.
+        std::thread::spawn(move || {
+            let input = match open() {
+                Ok(input) => input,
+                Err(error) => return drop(opened_tx.send(Err(error))),
+            };
+            let _ = opened_tx.send(Ok(()));
+            let Ok((on_samples, on_level)) = listeners_rx.recv() else { return };
+            let mut reader = Reader::new(input, on_samples, on_level);
+            while let Err(RecvTimeoutError::Timeout) = stop_rx.recv_timeout(PACE) {
+                reader.read();
+            }
+            std::thread::sleep(PACE); // the last block is still on its way
+            reader.read();
+            let _ = finished_tx.send(reader.input.lost.seconds());
+            // `reader` closes the microphone here, which can take a while: nobody waits for it.
+        });
+        Recorder { opened, listeners, stop, finished }
     }
 
-    fn shut_down(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+    /// Waits until the microphone is open, then sends each block of sound to `on_samples` and, ten times a second,
+    /// its loudness (0 to 1) to `on_level`.
+    pub fn deliver(&self, on_samples: impl FnMut(Vec<f32>) + Send + 'static, on_level: impl FnMut(f32) + Send + 'static) -> Result<(), EngineError> {
+        self.opened
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap_or_else(|_| Err(EngineError::Audio("the microphone did not start in time".into())))?;
+        let _ = self.listeners.send((Box::new(on_samples), Box::new(on_level)));
+        Ok(())
+    }
+
+    /// Stops, once all the sound caught so far has been delivered. Returns the seconds the microphone lost.
+    pub fn stop(self) -> f64 {
+        let _ = self.stop.send(());
+        self.finished.recv_timeout(Duration::from_secs(2)).unwrap_or(0.0)
     }
 }
 
-impl Drop for Recorder {
-    fn drop(&mut self) {
-        self.shut_down();
+/// Where the sound comes from, as the system gives it.
+struct Input {
+    buffer: Consumer<f32>,
+    channels: usize,
+    rate: u32,
+    lost: Arc<Lost>,
+    /// The open microphone.
+    _stream: Option<cpal::Stream>,
+}
+
+/// Sound that never reached the buffer, in microseconds.
+#[derive(Default)]
+struct Lost(AtomicU64);
+
+impl Lost {
+    fn add(&self, time: Duration) {
+        self.0.fetch_add(time.as_micros() as u64, Ordering::Relaxed);
+    }
+
+    fn seconds(&self) -> f64 {
+        self.0.load(Ordering::Relaxed) as f64 / 1e6
     }
 }
 
-fn open(
-    device_id: Option<&str>,
-    on_samples: impl FnMut(Vec<f32>) + Send + 'static,
-    on_level: impl FnMut(f32) + Send + 'static,
-) -> Result<cpal::Stream, EngineError> {
+/// A buffer whose memory is already there: written once, so that the first use of a page never waits for the system.
+fn buffer(samples: usize) -> (Producer<f32>, Consumer<f32>) {
+    let (mut producer, mut consumer) = RingBuffer::new(samples);
+    if let Ok(all) = producer.write_chunk(samples) {
+        all.commit_all();
+    }
+    if let Ok(all) = consumer.read_chunk(samples) {
+        all.commit_all();
+    }
+    (producer, consumer)
+}
+
+fn open_microphone(device_id: Option<&str>) -> Result<Input, EngineError> {
     let host = cpal::default_host();
-    // A microphone that was unplugged since it was chosen: fall back to the system default.
+    // A microphone that was unplugged since it was chosen: the system's instead.
     let device = device_id
         .and_then(|id| id.parse().ok())
         .and_then(|id| host.device_by_id(&id))
         .or_else(|| host.default_input_device())
         .ok_or(EngineError::NoInput)?;
     let config = device.default_input_config().map_err(|e| EngineError::Audio(e.to_string()))?;
-    let channels = config.channels() as usize;
-    let rate = config.sample_rate();
+    let (channels, rate) = (config.channels() as usize, config.sample_rate());
     if channels == 0 || rate == 0 {
         return Err(EngineError::NoInput);
     }
-    let format = config.sample_format();
-    let converter = Converter { channels, resampler: Resampler::new(rate, SAMPLE_RATE), meter: LevelMeter::default(), on_samples, on_level };
-    let stream = match format {
-        SampleFormat::F32 => build::<f32, _, _>(&device, config.into(), converter),
-        SampleFormat::I16 => build::<i16, _, _>(&device, config.into(), converter),
-        SampleFormat::U16 => build::<u16, _, _>(&device, config.into(), converter),
-        SampleFormat::I32 => build::<i32, _, _>(&device, config.into(), converter),
-        SampleFormat::I8 => build::<i8, _, _>(&device, config.into(), converter),
+    let (producer, consumer) = buffer(BUFFERED * rate as usize * channels);
+    let lost = Arc::new(Lost::default());
+    let callback = Callback { buffer: producer, channels, rate, due: None, lost: lost.clone() };
+    let stream = match config.sample_format() {
+        SampleFormat::F32 => callback.listen::<f32>(&device, config.into()),
+        SampleFormat::I16 => callback.listen::<i16>(&device, config.into()),
+        SampleFormat::U16 => callback.listen::<u16>(&device, config.into()),
+        SampleFormat::I32 => callback.listen::<i32>(&device, config.into()),
+        SampleFormat::I8 => callback.listen::<i8>(&device, config.into()),
         other => Err(EngineError::Audio(format!("unsupported sample format {other}"))),
     }?;
     stream.play().map_err(|e| EngineError::Audio(e.to_string()))?;
-    Ok(stream)
+    Ok(Input { buffer: consumer, channels, rate, lost, _stream: Some(stream) })
 }
 
-struct Converter<S, L> {
+/// What runs on the system's audio thread. No lock, no allocation, no system call.
+struct Callback {
+    buffer: Producer<f32>,
     channels: usize,
+    rate: u32,
+    /// When the next block should start.
+    due: Option<StreamInstant>,
+    lost: Arc<Lost>,
+}
+
+impl Callback {
+    fn listen<T: SizedSample>(mut self, device: &cpal::Device, config: cpal::StreamConfig) -> Result<cpal::Stream, EngineError>
+    where
+        f32: FromSample<T>,
+    {
+        device
+            .build_input_stream(
+                config,
+                move |data: &[T], info: &cpal::InputCallbackInfo| self.take(data, info.timestamp().callback),
+                // Overruns are reported on the audio thread, and already counted by `take`.
+                |error| {
+                    if error.kind() != ErrorKind::Xrun {
+                        log::warn!("microphone: {error}");
+                    }
+                },
+                None,
+            )
+            .map_err(|e| EngineError::Audio(e.to_string()))
+    }
+
+    fn take<T: SizedSample>(&mut self, data: &[T], at: StreamInstant)
+    where
+        f32: FromSample<T>,
+    {
+        let lasts = |samples: usize| Duration::from_secs_f64(samples as f64 / self.channels as f64 / f64::from(self.rate));
+        // Between two blocks that follow each other there is nothing. A few milliseconds are only jitter.
+        if let Some(hole) = self.due.and_then(|due| at.checked_duration_since(due)).filter(|hole| *hole > Duration::from_millis(3)) {
+            self.lost.add(hole);
+        }
+        self.due = at.checked_add(lasts(data.len()));
+        let room = data.len().min(self.buffer.slots());
+        if let Ok(chunk) = self.buffer.write_chunk_uninit(room) {
+            chunk.fill_from_iter(data.iter().map(|s| f32::from_sample(*s)));
+        }
+        if room < data.len() {
+            self.lost.add(lasts(data.len() - room));
+        }
+    }
+}
+
+fn play_file(path: &Path) -> Result<Input, EngineError> {
+    let mut samples = load_wav_16k(path)?.into_iter();
+    let (mut producer, consumer) = buffer(BUFFERED * SAMPLE_RATE);
+    std::thread::spawn(move || {
+        while !producer.is_abandoned() {
+            std::thread::sleep(PACE);
+            for _ in 0..SAMPLE_RATE / 100 {
+                let _ = producer.push(samples.next().unwrap_or(0.0));
+            }
+        }
+    });
+    Ok(Input { buffer: consumer, channels: 1, rate: SAMPLE_RATE as u32, lost: Arc::default(), _stream: None })
+}
+
+/// Empties the buffer: converts the sound and hands it over.
+struct Reader {
+    input: Input,
     resampler: Resampler,
     meter: LevelMeter,
-    on_samples: S,
-    on_level: L,
+    on_samples: OnSamples,
+    on_level: OnLevel,
 }
 
-impl<S: FnMut(Vec<f32>), L: FnMut(f32)> Converter<S, L> {
-    fn feed(&mut self, interleaved: &[f32]) {
-        let samples = self.resampler.process(&downmix(interleaved, self.channels));
+impl Reader {
+    fn new(input: Input, on_samples: OnSamples, on_level: OnLevel) -> Reader {
+        Reader { resampler: Resampler::new(input.rate, SAMPLE_RATE as u32), meter: LevelMeter::default(), input, on_samples, on_level }
+    }
+
+    fn read(&mut self) {
+        let ready = self.input.buffer.slots();
+        let Ok(chunk) = self.input.buffer.read_chunk(ready - ready % self.input.channels) else { return };
+        let (first, second) = chunk.as_slices();
+        let interleaved = [first, second].concat();
+        chunk.commit_all();
+        let samples = self.resampler.process(&downmix(&interleaved, self.input.channels));
         if samples.is_empty() {
             return;
         }
@@ -183,50 +269,14 @@ impl<S: FnMut(Vec<f32>), L: FnMut(f32)> Converter<S, L> {
     }
 }
 
-fn build<T, S, L>(device: &cpal::Device, config: cpal::StreamConfig, mut converter: Converter<S, L>) -> Result<cpal::Stream, EngineError>
-where
-    T: SizedSample,
-    f32: FromSample<T>,
-    S: FnMut(Vec<f32>) + Send + 'static,
-    L: FnMut(f32) + Send + 'static,
-{
-    let mut scratch: Vec<f32> = Vec::new();
-    device
-        .build_input_stream(
-            config,
-            move |data: &[T], _: &cpal::InputCallbackInfo| {
-                scratch.clear();
-                scratch.extend(data.iter().map(|s| f32::from_sample(*s)));
-                converter.feed(&scratch);
-            },
-            |error| log::warn!("microphone stream: {error}"),
-            None,
-        )
-        .map_err(|e| EngineError::Audio(e.to_string()))
-}
-
-/// Root mean square of a block.
-pub fn rms(samples: &[f32]) -> f32 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt()
-}
-
-/// Loudness of a block between 0 and 1, for the wave of the pill: -55 dB reads as silence, -13 dB as full.
-pub fn level(samples: &[f32]) -> f32 {
-    level_of(rms(samples))
-}
-
+/// Loudness between 0 and 1, for the wave of the pill: -55 dB reads as silence, -13 dB as full.
 fn level_of(rms: f32) -> f32 {
     let db = 20.0 * rms.max(1e-6).log10();
     ((db + 55.0) / 42.0).clamp(0.0, 1.0)
 }
 
-/// The pace of the wave of the pill: one level for every tenth of a second of sound, whatever the size of the
-/// blocks the sound card delivers (a few milliseconds each). Each level moves the wave by one bar, so this pace
-/// is the speed at which the wave crosses the pill: 22 bars in 2.2 seconds, as in the Mac app Plume comes from,
-/// whose microphone delivered tenths of a second.
+/// One loudness for every tenth of a second of sound, whatever the size of the blocks. Each one moves the wave of the
+/// pill by one bar, so this is also the speed of the wave.
 #[derive(Default)]
 struct LevelMeter {
     squares: f64,
@@ -234,10 +284,9 @@ struct LevelMeter {
 }
 
 impl LevelMeter {
-    const WINDOW: usize = SAMPLE_RATE as usize / 10;
+    const WINDOW: usize = SAMPLE_RATE / 10;
 
-    /// Takes a block; returns the loudness of the window when the block completes one. Windows are exactly a
-    /// tenth of a second: a block that straddles two of them is shared between them.
+    /// Takes a block; returns the loudness of a tenth of a second when the block completes one.
     fn feed(&mut self, samples: &[f32]) -> Option<f32> {
         let mut done = None;
         let mut rest = samples;
@@ -267,12 +316,17 @@ pub fn load_wav_16k(path: &Path) -> Result<Vec<f32>, EngineError> {
         }
     };
     let mono = downmix(&interleaved, spec.channels as usize);
-    Ok(if spec.sample_rate == SAMPLE_RATE { mono } else { resample_all(&mono, spec.sample_rate, SAMPLE_RATE) })
+    Ok(resample_all(&mono, spec.sample_rate, SAMPLE_RATE as u32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    fn level(samples: &[f32]) -> f32 {
+        level_of((samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt())
+    }
 
     #[test]
     fn level_maps_silence_and_full_scale() {
@@ -285,12 +339,11 @@ mod tests {
     #[test]
     fn the_wave_gets_one_level_per_tenth_of_a_second_whatever_the_block_size() {
         // One second of sound, loud for the first half and quiet for the second.
-        let sound: Vec<f32> = (0..SAMPLE_RATE as usize).map(|i| if i < 8000 { 0.2 } else { 0.01 }).collect();
+        let sound: Vec<f32> = (0..SAMPLE_RATE).map(|i| if i < 8000 { 0.2 } else { 0.01 }).collect();
         for block in [160, 320, 480, 441, 1600] {
             let mut meter = LevelMeter::default();
             let levels: Vec<f32> = sound.chunks(block).filter_map(|c| meter.feed(c)).collect();
             assert_eq!(levels.len(), 10, "blocks of {block}");
-            // Each level is the loudness of its own tenth of a second, as if it had come in one block.
             for (i, got) in levels.iter().enumerate() {
                 let want = level(&sound[i * 1600..(i + 1) * 1600]);
                 assert!((got - want).abs() < 1e-4, "blocks of {block}, window {i}: {got} against {want}");
@@ -298,62 +351,92 @@ mod tests {
         }
     }
 
-    #[test]
-    fn converter_resamples_and_reports() {
-        use std::sync::{Arc, Mutex};
-        let got = Arc::new(Mutex::new(Vec::new()));
-        let sink = got.clone();
-        let mut c = Converter {
-            channels: 2,
-            resampler: Resampler::new(48_000, SAMPLE_RATE),
-            meter: LevelMeter::default(),
-            on_samples: move |s: Vec<f32>| sink.lock().unwrap().extend(s),
-            on_level: |_| {},
-        };
-        // One second of stereo at 48 kHz, in blocks of 480 frames.
-        for _ in 0..100 {
-            c.feed(&[0.25f32; 960]);
-        }
-        let n = got.lock().unwrap().len();
-        assert!((15_900..=16_000).contains(&n), "{n}");
+    /// The system's side and ours, without a microphone: stereo at 48 kHz, a buffer of `samples`.
+    fn pair(samples: usize) -> (Callback, Input) {
+        let (producer, consumer) = buffer(samples);
+        let lost = Arc::new(Lost::default());
+        (
+            Callback { buffer: producer, channels: 2, rate: 48_000, due: None, lost: lost.clone() },
+            Input { buffer: consumer, channels: 2, rate: 48_000, lost, _stream: None },
+        )
+    }
+
+    fn at(millis: u64) -> StreamInstant {
+        StreamInstant::new(1 + millis / 1000, (millis % 1000) as u32 * 1_000_000)
     }
 
     #[test]
-    fn a_file_is_played_at_the_pace_of_a_microphone() {
-        use std::sync::{Arc, Mutex};
-        let path = std::env::temp_dir().join(format!("plume-feed-{}.wav", std::process::id()));
-        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        for _ in 0..3200 {
-            w.write_sample(8192i16).unwrap(); // 0.2 s
-        }
-        w.finalize().unwrap();
+    fn the_sound_goes_through_the_buffer_and_comes_out_converted() {
+        let (mut callback, input) = pair(96_000);
         let got = Arc::new(Mutex::new(Vec::new()));
         let sink = got.clone();
-        let recorder = Recorder::start_from_file(&path, move |s| sink.lock().unwrap().extend(s), |_| {}).unwrap();
+        let mut reader = Reader::new(input, Box::new(move |s| sink.lock().unwrap().extend(s)), Box::new(|_| {}));
+        // One second in blocks of ten milliseconds, read every third block.
+        for block in 0..100 {
+            callback.take(&[0.25f32; 960], at(block * 10));
+            if block % 3 == 0 {
+                reader.read();
+            }
+        }
+        reader.read();
+        let got = got.lock().unwrap();
+        assert!((15_900..=16_000).contains(&got.len()), "{}", got.len());
+        assert!((got[8000] - 0.25).abs() < 0.01);
+        assert_eq!(reader.input.lost.seconds(), 0.0);
+    }
+
+    #[test]
+    fn what_the_microphone_loses_is_measured() {
+        let (mut callback, input) = pair(96_000);
+        callback.take(&[0.0f32; 960], at(0));
+        callback.take(&[0.0f32; 960], at(11)); // a millisecond of jitter
+        callback.take(&[0.0f32; 960], at(321)); // 300 ms late
+        assert!((input.lost.seconds() - 0.3).abs() < 0.001, "{}", input.lost.seconds());
+
+        // A buffer that nobody empties: what does not fit is lost, and counted.
+        let (mut callback, input) = pair(1920);
+        for block in 0..5 {
+            callback.take(&[0.0f32; 960], at(block * 10));
+        }
+        assert!((input.lost.seconds() - 0.03).abs() < 0.001, "{}", input.lost.seconds());
+    }
+
+    fn wav(name: &str, channels: u16, sample_rate: u32, frames: usize) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("plume-{name}-{}.wav", std::process::id()));
+        let spec = hound::WavSpec { channels, sample_rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for _ in 0..frames * channels as usize {
+            writer.write_sample(8192i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_plays_like_a_microphone_and_nothing_said_before_stop_is_missing() {
+        let recorder = Recorder::open_file(&wav("feed", 1, 16_000, 3200)); // 0.2 s
+        // The listeners come late, as in the app: the first sounds wait for them.
+        std::thread::sleep(Duration::from_millis(100));
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = got.clone();
+        recorder.deliver(move |s| sink.lock().unwrap().extend(s), |_| {}).unwrap();
         std::thread::sleep(Duration::from_millis(400));
-        recorder.stop();
+        assert_eq!(recorder.stop(), 0.0);
         let samples = got.lock().unwrap();
-        // The 0.2 s of the file, then silence; real time, so well under a second of audio in 0.4 s.
         assert!(samples.len() >= 3200 && samples.len() < 16_000, "{}", samples.len());
         assert!((samples[100] - 0.25).abs() < 0.01);
         assert_eq!(*samples.last().unwrap(), 0.0);
-        let _ = std::fs::remove_file(path);
     }
 
     #[test]
-    fn wav_round_trip_through_the_loader() {
-        let path = std::env::temp_dir().join(format!("plume-audio-{}.wav", std::process::id()));
-        let spec = hound::WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        for _ in 0..48_000 {
-            w.write_sample(8192i16).unwrap();
-            w.write_sample(8192i16).unwrap();
-        }
-        w.finalize().unwrap();
-        let s = load_wav_16k(&path).unwrap();
-        assert!((s.len() as i64 - 16_000).abs() < 60);
-        assert!((s[8000] - 0.25).abs() < 0.01);
-        let _ = std::fs::remove_file(path);
+    fn a_missing_file_is_an_error() {
+        assert!(Recorder::open_file(Path::new("nowhere.wav")).deliver(|_| {}, |_| {}).is_err());
+    }
+
+    #[test]
+    fn a_wav_of_any_rate_is_loaded_at_16_khz() {
+        let samples = load_wav_16k(&wav("load", 2, 48_000, 48_000)).unwrap();
+        assert!((samples.len() as i64 - 16_000).abs() < 60);
+        assert!((samples[8000] - 0.25).abs() < 0.01);
     }
 }

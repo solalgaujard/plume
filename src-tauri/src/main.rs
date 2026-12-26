@@ -15,8 +15,8 @@ mod setup;
 mod state;
 mod tray;
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -27,7 +27,6 @@ use plume_core::log::{Cat, Log};
 use plume_core::persistence::Persistence;
 use plume_core::review;
 use plume_core::settings::SettingsStore;
-use plume_core::whisper_state::WhisperState;
 use plume_engine::models::ModelStore;
 use plume_engine::recordings::Recordings;
 use plume_engine::transcriber::Transcriber;
@@ -35,15 +34,6 @@ use plume_platform::{InputListener, PlatformError};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use state::{lock, Plume};
-
-/// Bundle identifier of Plume 1, the Mac-only app Plume 2 replaces.
-const PLUME_1: &str = "com.solalgaujard.dictee";
-
-/// True from the second call on: the warning about Plume 1 is shown once.
-fn warned_about_plume_1() -> bool {
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
-}
 
 /// True from the second call on: the Accessibility prompt is shown once per launch.
 fn asked_for_accessibility() -> bool {
@@ -59,7 +49,7 @@ struct LogBridge(Log);
 
 impl log::Log for LogBridge {
     fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("plume") || metadata.target().starts_with("whisper_rs")
+        metadata.target().starts_with("plume")
     }
 
     fn log(&self, record: &log::Record) {
@@ -67,16 +57,7 @@ impl log::Log for LogBridge {
             return;
         }
         let target = record.target();
-        if target.starts_with("whisper_rs") {
-            // whisper.cpp's own report is long. One thing in it is kept, because nothing else tells it: which
-            // device computes (« using Metal backend », « using Vulkan0 backend », « no GPU found »).
-            let message = record.args().to_string();
-            if message.contains("whisper_backend_init_gpu") || message.contains("ggml_vulkan:") {
-                self.0.info(Cat::Whisper, message.trim(), &[]);
-            }
-            return;
-        }
-        let cat = if target.contains("whisper") || target.contains("transcriber") || target.contains("models") {
+        let cat = if ["speech", "transcriber", "models", "setup"].iter().any(|t| target.contains(t)) {
             Cat::Whisper
         } else if target.contains("audio") || target.contains("recordings") || target.contains("sounds") {
             Cat::Audio
@@ -106,14 +87,10 @@ impl log::Log for LogBridge {
 fn build_state(app: &AppHandle) -> Arc<Plume> {
     let paths = paths::resolve();
     let os = Os::current();
-    let imported = setup::import_legacy(&paths.data, paths.legacy.as_deref());
     let _ = std::fs::create_dir_all(&paths.data);
     let log = Log::new(&paths.logs);
     let _ = log::set_boxed_logger(Box::new(LogBridge(log.clone())));
     log::set_max_level(log::LevelFilter::Debug);
-    if imported {
-        log.info(Cat::App, "Data of Plume 1 imported", &[]);
-    }
     let calendar = state::local_calendar();
     let persistence = || Persistence::new(log.clone());
     let settings = SettingsStore::open(&paths.data, os, persistence());
@@ -121,9 +98,6 @@ fn build_state(app: &AppHandle) -> Arc<Plume> {
     let history = HistoryStore::open(&paths.data, persistence(), calendar.clone(), move || log_for_history.recent_lines());
     let review = std::fs::read(paths.data.join("revue.json")).ok().and_then(|data| review::State::decode(&data)).unwrap_or_default();
     let recordings = Recordings::new(paths.data.join("enregistrements"), calendar.clone());
-    if let Some(recovered) = recordings.recover_interrupted() {
-        log.warning(Cat::Audio, "Interrupted dictation recovered", &[("file", recovered.display().to_string())]);
-    }
     let plume = Arc::new(Plume {
         app: app.clone(),
         os,
@@ -134,13 +108,9 @@ fn build_state(app: &AppHandle) -> Arc<Plume> {
         history: Mutex::new(history),
         review: Mutex::new(review),
         review_running: AtomicBool::new(false),
-        transcriber: Arc::new(Transcriber::new()),
-        transcription: Mutex::new(WhisperState::Loading),
-        loaded_model: Mutex::new(None),
-        auto_model: Mutex::new(setup::default_auto_model()),
-        auto_settled: AtomicBool::new(false),
-        prepare_run: std::sync::atomic::AtomicU64::new(0),
-        speeds: Mutex::new(HashMap::new()),
+        transcriber: Arc::new(Transcriber::default()),
+        readiness: Mutex::new(setup::Readiness::Ready),
+        prepare_run: AtomicU64::new(0),
         models: ModelStore::new(paths.data.join("models")),
         recordings,
         control: Mutex::new(None),
@@ -148,10 +118,8 @@ fn build_state(app: &AppHandle) -> Arc<Plume> {
         listener: Mutex::new(None),
         timings: Mutex::new(VecDeque::new()),
         pill: pill::Pill::default(),
-        prompt_vocabulary: Mutex::new((Vec::new(), Vec::new())),
         paths,
     });
-    setup::read_machine(&plume);
     plume
 }
 
@@ -200,20 +168,6 @@ pub fn show_main(app: &AppHandle) {
 /// granted, the app keeps trying, so that dictation works the moment the user ticks the box.
 fn start_listener(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) {
     std::thread::spawn(move || loop {
-        // Plume 1 (the Mac-only app) hears the same key: with both listening, every dictation would be written
-        // twice. Plume 2 waits for it to quit, and says so.
-        if cfg!(target_os = "macos") && std::env::var_os("PLUME_DATA_DIR").is_none() && plume_platform::is_app_running(PLUME_1) {
-            if !warned_about_plume_1() {
-                log::warn!("Plume 1 is running: not listening to the dictation key until it quits");
-                let text = plume.lang().pick(
-                    "Plume 1 tourne encore : quitte-la (menu de la plume > Quitter) pour dicter avec Plume 2",
-                    "Plume 1 is still running: quit it (feather menu > Quit) to dictate with Plume 2",
-                );
-                plume.pill.flash(&plume, text, true, 8.0);
-            }
-            std::thread::sleep(Duration::from_secs(2));
-            continue;
-        }
         match InputListener::start(plume.hotkey(), controller::input_handler(plume.clone(), machine.clone())) {
             Ok(listener) => {
                 *lock(&plume.listener) = Some(listener);
@@ -265,13 +219,17 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         plume_platform::request_permission(plume_platform::PermissionKind::Microphone);
     }
     start_listener(plume.clone(), machine);
-    setup::prepare(plume.clone());
+    setup::prepare(&plume);
     reviewer::schedule(plume.clone());
-    plume.refresh_vocabulary_rank();
+    if let Some(path) = plume.recordings.recover_interrupted() {
+        log::warn!("a dictation was interrupted, its audio is transcribed now");
+        plume.send(controller::Msg::Retranscribe { path, interrupted: true });
+    }
 
-    // The pill follows the mouse from one screen to another while nothing is being dictated.
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_secs(2));
+        plume.transcriber.rest();
+        // The pill follows the mouse from one screen to another while nothing is being dictated.
         if !plume.pill.is_shown() {
             pill::place(&plume.app);
         }
@@ -309,7 +267,6 @@ fn main() {
             commands::get_diagnostics,
             commands::copy_report,
             commands::open_folder,
-            commands::download_model,
             commands::get_pill_state,
             commands::pill_set_zones,
             commands::pill_set_shape,
@@ -341,7 +298,6 @@ fn main() {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_main(app),
         RunEvent::Exit => {
-            // whisper.cpp must free its model before the process exits.
             let plume = state::plume(app);
             lock(&plume.listener).take();
             plume_platform::restore_volume();

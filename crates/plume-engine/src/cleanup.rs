@@ -54,8 +54,8 @@ pub struct CleanRequest<'a> {
     pub previous: &'a str,
     /// Markers of the masked voice shortcuts, which must come back untouched.
     pub placeholders: &'a [String],
-    /// Language of the dictation ("fr", "en"…): picks the prompt.
-    pub spoken: &'a str,
+    /// Language of the prompt.
+    pub spoken: Lang,
     /// Language of the reasons shown to the user.
     pub interface: Lang,
 }
@@ -69,9 +69,8 @@ pub fn clean(source: &dyn LlmSource, request: &CleanRequest) -> CleanOutcome {
         return CleanOutcome::Failed(request.interface.pick(&format!("moteur {name} indisponible"), &format!("engine {name} unavailable")).to_string());
     };
     let polish = settings.polish(request.style);
-    let prompt_lang = Lang::for_dictation(request.spoken);
-    let system = cleaner::cleanup_prompt(&settings.vocabulary, request.style, polish, prompt_lang);
-    let user = cleaner::cleanup_user_message(request.text, request.context, request.previous, prompt_lang);
+    let system = cleaner::cleanup_prompt(&settings.vocabulary, request.style, polish, request.spoken);
+    let user = cleaner::cleanup_user_message(request.text, request.context, request.previous, request.spoken);
     let max_tokens = cleaner::max_tokens(request.text);
     let strong = cleaner::is_strong(engine);
     let mut outcome = CleanOutcome::Failed("no attempt".into());
@@ -114,8 +113,7 @@ pub fn command(source: &dyn LlmSource, instruction: &str, selection: Option<&str
                     .to_string(),
             )
         })?;
-    let spoken = plume_core::spoken_language::single(&settings.language);
-    let (system, user) = cleaner::command_prompts(instruction, selection, Lang::for_dictation(&spoken));
+    let (system, user) = cleaner::command_prompts(instruction, selection, Lang::of_text(instruction));
     Ok(cleaner::extract(&llm.complete(&system, &user, 2048)?))
 }
 
@@ -165,7 +163,7 @@ mod tests {
     use plume_core::lang::Os;
 
     fn request<'a>(text: &'a str, settings: &'a Settings, style: Style) -> CleanRequest<'a> {
-        CleanRequest { text, settings, style, context: "", previous: "", placeholders: &[], spoken: "fr", interface: Lang::Fr }
+        CleanRequest { text, settings, style, context: "", previous: "", placeholders: &[], spoken: Lang::Fr, interface: Lang::Fr }
     }
 
     #[test]
@@ -223,7 +221,7 @@ mod tests {
         let settings = Settings::defaults_for(Os::MacOS);
         let script = ScriptedLlm::new(vec![Ok("<texte>Hi Marc, can you send me the quote on Monday?</texte>")]);
         let mut r = request("um hi Marc can you send me the quote on Monday", &settings, Style::Chat);
-        r.spoken = "en";
+        r.spoken = Lang::En;
         clean(&ScriptedSource(script.clone()), &r);
         let calls = script.calls.lock().unwrap();
         assert!(calls[0].1.starts_with("Dictation: "), "{}", calls[0].1);

@@ -73,7 +73,7 @@ pub fn check(out: &str, original: &str, placeholders: &[String], loose: bool, st
         return Some(Rejection::CodeInsteadOfText);
     }
     for p in placeholders {
-        if u::occurrences(out, p) != 1 {
+        if out.matches(p.as_str()).count() != 1 {
             return Some(Rejection::SnippetLost);
         }
     }

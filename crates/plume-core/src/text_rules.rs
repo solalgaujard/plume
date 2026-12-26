@@ -68,7 +68,7 @@ pub fn remove_fillers(text: &str) -> String {
 pub fn apply_fixes(text: &str, fixes: &[WordFix]) -> String {
     let mut t = text.to_string();
     for f in fixes {
-        let from = u::trim_whitespaces(&f.from);
+        let from = f.from.trim();
         if from.is_empty() {
             continue;
         }
@@ -96,7 +96,7 @@ pub fn mask_snippets(text: &str, snippets: &[Snippet]) -> (String, BTreeMap<Stri
     let mut t = text.to_string();
     let mut map = BTreeMap::new();
     for s in snippets {
-        if u::trim_whitespaces(&s.trigger).is_empty() {
+        if s.trigger.trim().is_empty() {
             continue;
         }
         let lowered = u::lowercased(&s.trigger);
@@ -285,7 +285,7 @@ pub fn format_lists(text: &str) -> String {
         let mut segment = &text[m.1..end];
         if i == marks.len() - 1 {
             if let Some((s, e)) = re::first(&SENTENCE_STOP, segment) {
-                tail = u::trim_whitespaces_and_newlines(&segment[e..]).to_string();
+                tail = segment[e..].trim().to_string();
                 segment = &segment[..s];
             }
         }
@@ -311,7 +311,7 @@ pub fn normalize_list_lines(text: &str) -> String {
     text.split('\n')
         .map(|line| {
             let Some((_, e)) = re::first(&LIST_LINE, line) else { return line.to_string() };
-            let mut item = u::trim_whitespaces(&line[e..]).to_string();
+            let mut item = line[e..].trim().to_string();
             loop {
                 let Some(last) = u::graphemes(&item).next_back() else { break };
                 if last == "." || last == ";" || last == "," || u::is_whitespace(last) {
@@ -350,7 +350,7 @@ pub fn tidy(text: &str) -> String {
     for (re, group, rep) in TIDY.iter() {
         t = if *group { re::replace_group1(re, &t) } else { re::replace_literal(re, &t, rep) };
     }
-    u::trim_whitespaces(&t).to_string()
+    t.trim_matches([' ', '\t']).to_string() // a line break asked for at the end stays
 }
 
 /// Capital letter at the start of the text and after the end of a sentence or a line break.
@@ -374,7 +374,7 @@ pub fn capitalize_sentences(text: &str) -> String {
             }
             saw_end = false;
         } else if cap_next && u::is_letter(c) {
-            out.push_str(&u::uppercased(c));
+            out.push_str(&c.to_uppercase());
             cap_next = false;
             continue;
         } else if c != "-" && c != "«" && c != "\"" && c != "*" {
@@ -389,7 +389,7 @@ pub fn capitalize_sentences(text: &str) -> String {
 /// Joins the chunks of a long dictation.
 pub fn join_chunks<S: AsRef<str>>(parts: &[S]) -> String {
     let mut out = String::new();
-    for p in parts.iter().map(|p| u::trim_whitespaces(p.as_ref())) {
+    for p in parts.iter().map(|p| p.as_ref().trim_matches([' ', '\t'])) {
         if p.is_empty() {
             continue;
         }
@@ -400,7 +400,7 @@ pub fn join_chunks<S: AsRef<str>>(parts: &[S]) -> String {
             out.push_str(p);
         }
     }
-    u::trim_whitespaces_and_newlines(&out).to_string()
+    out.trim().to_string()
 }
 
 /// Words of a text: lower case, without accents, split on anything that is not a letter or a number.

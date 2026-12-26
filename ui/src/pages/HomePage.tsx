@@ -37,7 +37,7 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
 
   const title = ready ? t('home.ready')
     : missing > 0 ? t('home.almost')
-    : status.transcription.state === 'loading' || status.transcription.state === 'downloading' ? t('home.moment')
+    : status.transcription.state === 'downloading' ? t('home.moment')
     : t('home.stopped');
   const subtitle = missing > 0
     ? (missing === 2 ? t('home.missingTwo') : t('home.missingOne')) + t('home.missingWhy', { os: t(system.platform === 'macos' ? 'os.macos' : 'os.windows') })

@@ -59,10 +59,10 @@ fn settings_changed(plume: &Arc<Plume>, before: &Settings, after: &Settings) {
     if before.idle_pill != after.idle_pill && !plume.pill.is_shown() {
         plume.pill.rest(plume);
     }
-    if before.transcription_model != after.transcription_model {
-        crate::setup::prepare(plume.clone());
+    if before.language != after.language {
+        crate::setup::prepare(plume);
     }
-    if before.language != after.language || before.interface_language != after.interface_language {
+    if before.interface_language != after.interface_language {
         crate::tray::refresh(&plume.app);
     }
     plume.emit("settings_changed", after.to_json());
@@ -142,8 +142,7 @@ pub fn correct_dictation(app: AppHandle, id: String, text: String) -> Reply {
     let id = uuid(&id)?;
     let old = lock(&plume.history).items().iter().find(|e| e.id == id).cloned().ok_or_else(|| "this dictation is no longer in the history".to_string())?;
     lock(&plume.history).update(id, &text);
-    let known = |word: &str| plume_platform::spelling_known(word, &["fr", "en"]).unwrap_or(true);
-    let fixes = learner::corrections(&old.text, &text, &known);
+    let fixes = learner::corrections(&old.text, &text, &plume_platform::is_ordinary_word);
     let learned = if fixes.is_empty() { Vec::new() } else { lock(&plume.settings).learn(&fixes, "historique") };
     if !learned.is_empty() {
         plume.emit("settings_changed", plume.settings().to_json());
@@ -218,9 +217,8 @@ pub fn try_cleanup(app: AppHandle, text: String, style: String) -> Reply {
         sid: "essai".into(),
         interface: plume.lang(),
     };
-    let spoken = plume_core::spoken_language::single(&settings.language);
     let started = Instant::now();
-    let (text, outcome) = session::process(&text, &ctx, "", &spoken, &Llms { plume: Arc::downgrade(&plume) });
+    let (text, outcome) = session::process(&text, &ctx, "", &Llms { plume: Arc::downgrade(&plume) });
     let (kind, detail) = match outcome {
         None => ("unused", None),
         Some(CleanOutcome::Applied(_)) => ("applied", None),
@@ -283,21 +281,8 @@ pub fn report(plume: &Plume) -> String {
     let settings = plume.settings();
     let mut lines = vec![
         format!("Plume {} · {}", env!("CARGO_PKG_VERSION"), system["osVersion"].as_str().unwrap_or_default()),
-        format!("{}: {}", tr(lang, "Transcription", "Transcription"), lock(&plume.transcription).text(lang)),
-        format!(
-            "{}: {} ({}: {})",
-            tr(lang, "Modèle", "Model"),
-            lock(&plume.loaded_model).map(|m| m.key()).unwrap_or("—"),
-            tr(lang, "réglage", "setting"),
-            settings.transcription_model.raw()
-        ),
+        format!("Transcription: {} · {}", Model::for_language(&settings.language).name(), lock(&plume.readiness).text(lang)),
     ];
-    for (model, speed) in lock(&plume.speeds).iter() {
-        lines.push(format!("  {model}: {:.1}× {}", speed, tr(lang, "le temps réel (test de 6 s)", "real time (6 s test)")));
-    }
-    if let Some(wait) = plume.transcriber.typical_wait() {
-        lines.push(format!("{}: {wait:.2} s", tr(lang, "Transcription d'une tranche, médiane", "Transcription of a chunk, median")));
-    }
     lines.push(format!("{}: {}", tr(lang, "Autorisations", "Permissions"), status["permissions"]));
     lines.push(format!("{}: {}", tr(lang, "Écoute de la touche", "Key listener"), status["hotkeyActive"]));
     lines.push(format!(
@@ -326,7 +311,7 @@ pub fn report(plume: &Plume) -> String {
         lines.push(format!("  {:.0} s · {:.2} s · {:.2} s · {:.2} s", f("audio"), f("transcription"), f("ai"), f("total")));
     }
     lines.push(String::new());
-    lines.push(tr(lang, "Dernières transcriptions, étape par étape (journal) :", "Last transcriptions, step by step (log):").to_string());
+    lines.push(tr(lang, "Derniers temps de transcription :", "Last transcription times:").to_string());
     let since = Timestamp::now().adding(-7.0 * 86_400.0);
     for (ts, message) in transcription_steps(&plume.log.recent(&[Level::Debug, Level::Info], Some(since), 2_000), 14) {
         lines.push(format!("  {ts} {message}"));
@@ -340,12 +325,11 @@ pub fn report(plume: &Plume) -> String {
     lines.join("\n")
 }
 
-/// The log lines that say where the time of a transcription went: each chunk with its steps, each wake-up of the
-/// model. Durations only, never a text. `entries` and the result are most recent first.
+/// The log lines about speed: the opening of the microphone, the loading of the model, each transcription.
 fn transcription_steps(entries: &[plume_core::log::Entry], limit: usize) -> Vec<(String, String)> {
     entries
         .iter()
-        .filter(|e| e.msg.contains(" transcribed in ") || e.msg.starts_with("whisper woken"))
+        .filter(|e| [" transcribed in ", " microphone open ", "speech model loaded"].iter().any(|m| e.msg.contains(m)))
         .take(limit)
         .map(|e| (e.ts.clone(), e.msg.clone()))
         .collect()
@@ -362,19 +346,17 @@ mod tests {
     use plume_core::log::{Cat, Entry};
 
     #[test]
-    fn the_report_keeps_the_lines_that_say_where_the_time_went() {
+    fn the_report_keeps_the_lines_about_speed() {
         let entry = |ts: &str, msg: &str| Entry { ts: ts.into(), level: Level::Debug, cat: Cat::App, msg: msg.into(), at: String::new(), ctx: None };
         let log = [
-            entry("5", "dictation ab12cd: text inserted in com.apple.Notes (42 chars, waited 0.71s)"),
-            entry("4", "dictation ab12cd transcribed: 10s of audio, 1 chunks, failed false, ai unused, 42 chars"),
-            entry("3", "dictation ab12cd: chunk of 10s transcribed in 0.66s (detector 0.04s, queue 0.00s, whisper 0.61s)"),
-            entry("2", "whisper woken in 5.20s after 1296s unused (whisper 5.10s, detector 0.10s)"),
-            entry("1", "dictation 99aa00: chunk of 4s transcribed in 0.58s (detector 0.02s, queue 0.00s, whisper 0.55s)"),
+            entry("4", "dictation ab12cd: text inserted in com.apple.Notes (42 chars, waited 0.21s)"),
+            entry("3", "dictation ab12cd: 10.0s of audio transcribed in 0.11s"),
+            entry("2", "speech model loaded in 0.42s"),
+            entry("1", "dictation ab12cd started in com.apple.Notes (style Neutral, command false, hands-free false), microphone open after 90 ms"),
         ];
-        let steps = transcription_steps(&log, 14);
-        assert_eq!(steps.iter().map(|(ts, _)| ts.as_str()).collect::<Vec<_>>(), ["3", "2", "1"]);
-        assert!(steps[1].1.starts_with("whisper woken"));
-        assert_eq!(transcription_steps(&log, 2).len(), 2);
+        let kept = |limit: usize| transcription_steps(&log, limit).into_iter().map(|(ts, _)| ts).collect::<Vec<_>>();
+        assert_eq!(kept(14), ["3", "2", "1"]);
+        assert_eq!(kept(2), ["3", "2"]);
     }
 }
 
@@ -389,12 +371,6 @@ pub fn open_folder(app: AppHandle, kind: String) -> Reply<()> {
     let _ = std::fs::create_dir_all(&folder);
     let program = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "explorer" };
     std::process::Command::new(program).arg(&folder).spawn().map(|_| ()).map_err(|e| e.to_string())
-}
-
-#[tauri::command(async)]
-pub fn download_model(app: AppHandle, id: String) -> Reply<()> {
-    let model = Model::from_key(&id).ok_or_else(|| format!("unknown model {id}"))?;
-    crate::setup::download(&plume(&app), model)
 }
 
 // -------------------------------------------------------------------------------------------------------------

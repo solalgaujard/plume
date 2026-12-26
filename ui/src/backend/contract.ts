@@ -51,8 +51,6 @@ export type Appearance = 'system' | 'light' | 'dark';
 export type Engine = 'off' | 'claudeCode' | 'claude' | 'local';
 /** Writing style, chosen from the app in front. */
 export type Style = 'code' | 'chat' | 'email' | 'neutral';
-/** New in Plume 2. `auto` lets the engine choose from the measured speed of this machine. */
-export type TranscriptionModel = 'auto' | 'large' | 'medium' | 'small';
 /** New in Plume 2. `system` follows `SystemInfo.locale`. */
 export type InterfaceLanguage = 'system' | 'fr' | 'en';
 
@@ -86,7 +84,7 @@ export interface AppRule {
 export interface Settings {
   hotkey: HotkeyId;
   appearance: Appearance;
-  /** "fr", "en", "de", "fr+en", "fr+en+de" or "auto". */
+  /** "auto" (the European languages, recognised by themselves) or a code of `SystemInfo.languages`. */
   language: string;
   /** Engine of the faithful tone. */
   engine: Engine;
@@ -113,8 +111,6 @@ export interface Settings {
   idlePill: boolean;
   autoReview: boolean;
   seededDefaults: number;
-  /** New in Plume 2. Default `auto`. */
-  transcriptionModel?: TranscriptionModel;
   /** New in Plume 2. Default `system`. */
   interfaceLanguage?: InterfaceLanguage;
 }
@@ -195,19 +191,6 @@ export interface HotkeyOption {
 
 export type PermissionKind = 'microphone' | 'accessibility';
 
-/** A Whisper model the engine can use. */
-export interface ModelInfo {
-  id: Exclude<TranscriptionModel, 'auto'>;
-  installed: boolean;
-  /** Download size, in MB. */
-  sizeMB: number;
-  /**
-   * Measured on this machine: seconds of audio transcribed per second (e.g. 11 = a 6 s dictation in 0.56 s).
-   * Null = not measured yet.
-   */
-  speed: number | null;
-}
-
 export interface InputDevice {
   uid: string;
   name: string;
@@ -239,10 +222,10 @@ export interface SystemInfo {
   permissions: PermissionKind[];
   /** Input devices. */
   microphones: InputDevice[];
-  /** Whisper models, with their measured speed. */
-  models: ModelInfo[];
-  /** Model chosen by `auto` on this machine. */
-  autoModel: Exclude<TranscriptionModel, 'auto'>;
+  /** The speech model of the spoken language. */
+  model: { name: string; megabytes: number };
+  /** What `Settings.language` can be: "auto", then codes. */
+  languages: string[];
   /** Number of recordings kept on disk. */
   recordingsKept: number;
   /** Plume opens when the session starts. */
@@ -253,9 +236,8 @@ export interface SystemInfo {
   apiKeySet: boolean;
 }
 
-/** Where transcription stands (Swift `WhisperState`). */
+/** Where the speech model stands. */
 export type TranscriptionState =
-  | { state: 'loading' }
   | { state: 'downloading'; percent: number }
   | { state: 'ready' }
   | { state: 'failed'; message: string };
@@ -419,8 +401,6 @@ export interface Commands {
   copy_report: { args: undefined; result: void };
   /** Open a folder in Finder / Explorer. */
   open_folder: { args: { kind: FolderKind }; result: void };
-  /** Download a transcription model (progress comes as `system_changed` / `status_changed`). */
-  download_model: { args: { id: Exclude<TranscriptionModel, 'auto'> }; result: void };
 }
 
 // ─── Window: events ────────────────────────────────────────────────────────────────────────────────────────
@@ -431,7 +411,7 @@ export interface Events {
   status_changed: Status;
   /** Settings changed outside the window (menu bar, learning, review) or after `update_settings`. */
   settings_changed: Settings;
-  /** A system fact changed (microphones, models, glass, launch at login, API key). */
+  /** A system fact changed (microphones, speech model, launch at login, API key). */
   system_changed: SystemInfo;
   /** A new dictation was added (it goes first). */
   history_added: HistoryEntry;

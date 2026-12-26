@@ -77,11 +77,6 @@ fn last_sunday_utc(year: i64, month: i64) -> i64 {
     last_day - wd * 86400
 }
 
-/// Reads back a 16-bit PCM WAV (the test's stand-in for the app's audio reader).
-pub fn read_wav16(data: &[u8]) -> Vec<f32> {
-    data[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()
-}
-
 /// A fresh folder in the system's temporary directory.
 pub fn temp_dir(prefix: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));

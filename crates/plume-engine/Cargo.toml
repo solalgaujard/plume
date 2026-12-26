@@ -1,27 +1,18 @@
 [package]
 name = "plume-engine"
-description = "Plume's dictation engine: microphone, Whisper, chunked pipeline, AI clean-up, models."
+description = "From the microphone to the text: capture, transcription in chunks, optional AI clean-up, model downloads."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-default = []
-# GPU back ends of whisper.cpp. Metal is switched on for macOS in the target section below.
-vulkan = ["whisper-rs/vulkan"]
-cuda = ["whisper-rs/cuda"]
-
 [dependencies]
 plume-core = { path = "../plume-core" }
-serde.workspace = true
+plume-speech = { path = "../plume-speech" }
 serde_json.workspace = true
 thiserror.workspace = true
-whisper-rs = { version = "0.16", features = ["log_backend"] }
 cpal = "0.18"
 hound = "3.5"
-ureq = { version = "3", features = ["json"] }
-sha2 = "0.10"
 log = "0.4"
-
-[target.'cfg(target_os = "macos")'.dependencies]
-whisper-rs = { version = "0.16", features = ["metal"] }
+rtrb = "0.3"
+sha2 = "0.10"
+ureq = { version = "3", features = ["json"] }

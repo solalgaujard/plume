@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::date::Timestamp;
 use crate::hotkey::Hotkey;
 use crate::json::{self, get_bool, get_str, get_uuid, opt, JsonStyle};
-use crate::lang::{Lang, Os};
+use crate::lang::{is_european, Lang, Os};
 use crate::learner;
 use crate::log::Cat;
 use crate::persistence::Persistence;
@@ -190,12 +190,6 @@ impl InterfaceLanguage {
     }
 }
 
-string_enum! {
-    /// Size tier of the Whisper model (new in Plume 2). `Auto` lets the engine choose from this machine's measured
-    /// speed; the engine maps each tier to a model file.
-    TranscriptionModel { Auto = "auto", Large = "large", Medium = "medium", Small = "small" }
-}
-
 /// A correction of the dictionary.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WordFix {
@@ -302,13 +296,16 @@ impl AppRule {
     }
 }
 
+/// The spoken language is recognised by itself, among the European ones.
+pub const AUTO: &str = "auto";
+
 /// All the settings (`settings.json`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub hotkey: Hotkey,
     /// Theme of the window and menus (the dictation pill keeps its colours).
     pub appearance: Appearance,
-    /// "fr", "en", "de"… or "auto", or several joined by "+" ("fr+en").
+    /// `AUTO`, or the code of a language outside Europe ("ja").
     pub language: String,
     /// Engine of the faithful tone.
     pub engine: Engine,
@@ -338,8 +335,6 @@ pub struct Settings {
     pub auto_review: bool,
     /// Version of the defaults already poured into the dictionary (to add new ones without overwriting).
     pub seeded_defaults: i64,
-    /// New in Plume 2 (JSON key `transcriptionModel`).
-    pub transcription_model: TranscriptionModel,
     /// New in Plume 2 (JSON key `interfaceLanguage`).
     pub interface_language: InterfaceLanguage,
 }
@@ -357,7 +352,7 @@ impl Settings {
         Settings {
             hotkey: Hotkey::default_for(os),
             appearance: Appearance::System,
-            language: "fr".into(),
+            language: AUTO.into(),
             engine: Engine::ClaudeCode,
             polish_engine: Engine::ClaudeCode,
             ai_for_style: [("code", false), ("chat", true), ("email", true), ("neutral", true)]
@@ -381,7 +376,6 @@ impl Settings {
             idle_pill: true,
             auto_review: true,
             seeded_defaults: Defaults::VERSION,
-            transcription_model: TranscriptionModel::Auto,
             interface_language: InterfaceLanguage::System,
         }
     }
@@ -481,7 +475,6 @@ impl Settings {
         m.insert("idlePill".into(), Value::Bool(self.idle_pill));
         m.insert("autoReview".into(), Value::Bool(self.auto_review));
         m.insert("seededDefaults".into(), Value::from(self.seeded_defaults));
-        m.insert("transcriptionModel".into(), Value::String(self.transcription_model.raw().into()));
         m.insert("interfaceLanguage".into(), Value::String(self.interface_language.raw().into()));
         Value::Object(m)
     }
@@ -511,7 +504,8 @@ impl Settings {
         Some(Settings {
             hotkey: enum_of("hotkey").and_then(Hotkey::from_raw).unwrap_or(d.hotkey),
             appearance: enum_of("appearance").and_then(Appearance::from_raw).unwrap_or(d.appearance),
-            language: get_str(m, "language").unwrap_or(d.language),
+            // Earlier versions asked for European languages by name, one or several ("fr+en").
+            language: get_str(m, "language").filter(|l| !l.split('+').any(is_european)).unwrap_or(d.language),
             engine: enum_of("engine").and_then(Engine::from_raw).unwrap_or(d.engine),
             polish_engine: enum_of("polishEngine").and_then(Engine::from_raw).unwrap_or(d.polish_engine),
             ai_for_style: bool_map("aiForStyle", &d.ai_for_style),
@@ -535,9 +529,6 @@ impl Settings {
             auto_review: get_bool(m, "autoReview").unwrap_or(d.auto_review),
             // A file written before the defaults were versioned: version 0, so the defaults are poured in.
             seeded_defaults: json::get_int(m, "seededDefaults").unwrap_or(0),
-            transcription_model: enum_of("transcriptionModel")
-                .and_then(TranscriptionModel::from_raw)
-                .unwrap_or(d.transcription_model),
             interface_language: enum_of("interfaceLanguage")
                 .and_then(InterfaceLanguage::from_raw)
                 .unwrap_or(d.interface_language),

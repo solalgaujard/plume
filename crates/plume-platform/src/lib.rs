@@ -288,10 +288,10 @@ pub fn os_version() -> String {
     imp::os_version()
 }
 
-/// Whether the system's spell checker knows this word in one of these languages ("fr", "en").
-/// `None` when the system has no spell checker to ask: the caller decides without it.
-pub fn spelling_known(word: &str, languages: &[&str]) -> Option<bool> {
-    imp::spelling_known(word, languages)
+/// Whether this is a word of the language, for the system's spell checker, rather than a name. True when there is no
+/// spell checker to ask.
+pub fn is_ordinary_word(word: &str) -> bool {
+    imp::spelling_known(word, &["fr", "en", "de", "es", "it", "pt", "nl"]).unwrap_or(true)
 }
 
 /// Whether a space is needed between what is before the cursor and the text about to be written.

@@ -97,8 +97,11 @@ pub fn downmix(interleaved: &[f32], channels: usize) -> Vec<f32> {
     interleaved.chunks_exact(channels).map(|frame| frame.iter().sum::<f32>() / channels as f32).collect()
 }
 
-/// One-shot conversion of a whole buffer (files, tests).
+/// Conversion of a whole file.
 pub fn resample_all(mono: &[f32], input_rate: u32, output_rate: u32) -> Vec<f32> {
+    if input_rate == output_rate {
+        return mono.to_vec();
+    }
     let mut r = Resampler::new(input_rate, output_rate);
     let mut out = r.process(mono);
     // Flush the tail the filter is still holding.
@@ -152,7 +155,8 @@ mod tests {
     #[test]
     fn same_rate_is_untouched() {
         let input = sine(300.0, 16_000, 0.1);
-        assert_eq!(resample_all(&input, 16_000, 16_000)[..input.len()], input[..]);
+        assert_eq!(resample_all(&input, 16_000, 16_000), input);
+        assert_eq!(Resampler::new(16_000, 16_000).process(&input), input);
     }
 
     #[test]

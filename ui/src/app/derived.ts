@@ -16,7 +16,7 @@ export function permissionsGranted(status: Status, system: SystemInfo): boolean 
   return system.permissions.every((p) => status.permissions[p]);
 }
 
-/** Plume can take a dictation: every permission granted and the model loaded. */
+/** Plume can take a dictation: every permission granted and the model on this machine. */
 export function isReady(status: Status, system: SystemInfo): boolean {
   return permissionsGranted(status, system) && status.transcription.state === 'ready';
 }
@@ -24,9 +24,8 @@ export function isReady(status: Status, system: SystemInfo): boolean {
 export function transcriptionText(status: Status, i18n: I18n): string {
   const tr = status.transcription;
   switch (tr.state) {
-    case 'loading': return i18n.t('whisper.loading');
-    case 'downloading': return i18n.t('whisper.downloading', { percent: tr.percent });
-    case 'ready': return i18n.t('whisper.ready');
+    case 'downloading': return i18n.t('speech.downloading', { percent: tr.percent });
+    case 'ready': return i18n.t('speech.ready');
     case 'failed': return tr.message;
   }
 }

@@ -3,10 +3,10 @@
 
 mod common;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 
-use common::{read_wav16, tallinn, temp_dir, Checks};
+use common::{tallinn, temp_dir, Checks};
 use plume_core::chunker;
 use plume_core::cleaner;
 use plume_core::date::{Calendar, Timestamp};
@@ -20,12 +20,8 @@ use plume_core::log::Log;
 use plume_core::persistence::Persistence;
 use plume_core::review::{self, ParsedFix, ParsedWord};
 use plume_core::settings::{Appearance, Engine, Settings, SettingsStore, Snippet, Style, Tone, WordFix};
-use plume_core::spoken_language;
 use plume_core::stats::LifetimeStats;
 use plume_core::text_rules as tr;
-use plume_core::vocabulary_rank;
-use plume_core::wav;
-use plume_core::whisper_state::WhisperState;
 use plume_core::{Lang, Os};
 
 fn fix(from: &str, to: &str) -> WordFix {
@@ -237,8 +233,6 @@ fn chunker_suite() {
     let voix = tone(30.0, 0.3);
     c.expect(chunker::find_cut(&voix, 14 * sr, voix.len(), false).is_none(), "continuous voice: no cut without forcing");
     c.expect(chunker::find_cut(&voix, 14 * sr, voix.len(), true).is_some(), "continuous voice: forced cut possible");
-    c.expect((chunker::peak(&chunker::normalized(&tone(1.0, 0.05))) - 0.4).abs() < 0.01, "weak voice raised, gain capped at 8");
-    c.expect(chunker::normalized(&tone(1.0, 0.8)) == tone(1.0, 0.8), "loud voice unchanged");
     c.finish();
 }
 
@@ -781,28 +775,6 @@ fn policy() {
     let missing = std::env::temp_dir().join(format!("plume-missing-{}", uuid::Uuid::new_v4())).join("x.json");
     c.expect(!writable.write(b"x", &missing), "impossible write: said, not swallowed");
     let _ = fs::remove_file(&tmp);
-
-    // Spoken languages
-    c.equal(spoken_language::candidates("fr"), vec!["fr".to_string()], "single language");
-    c.equal(spoken_language::candidates("fr+en"), vec!["fr".to_string(), "en".into()], "two languages chosen together");
-    let scores: HashMap<String, f32> = [("fr", 0.2), ("en", 0.7), ("nl", 0.9)].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
-    let fr_en = vec!["fr".to_string(), "en".into()];
-    c.equal(spoken_language::pick(&fr_en, &scores), Some("en".into()), "the most likely of the chosen languages, not another one");
-    c.equal(spoken_language::pick(&fr_en, &HashMap::new()), Some("fr".into()), "nothing measured: the first chosen language");
-    c.equal(spoken_language::single("fr+en"), "fr".to_string(), "fallback engine: a single language, the first");
-    c.equal(spoken_language::label("fr+en", fr), "Français et anglais".to_string(), "label of a choice of languages");
-    c.equal(spoken_language::label("xx", fr), "xx".to_string(), "language unknown to the settings: shown as it is");
-
-    c.expect(
-        WhisperState::Ready.is_ready() && !WhisperState::Loading.is_ready() && !WhisperState::Failed("x".into()).is_ready(),
-        "Whisper: ready or not",
-    );
-    c.expect(
-        WhisperState::Loading.is_preparing() && WhisperState::Downloading { percent: 3 }.is_preparing() && !WhisperState::Failed("x".into()).is_preparing(),
-        "Whisper: preparing, told apart from a failure",
-    );
-    c.equal(WhisperState::Downloading { percent: 42 }.text(fr), "Téléchargement du modèle de transcription : 42 %".to_string(), "Whisper: readable progress");
-    c.equal(WhisperState::Ready.text(fr), "Prêt".to_string(), "Whisper: the text written in etat.json does not change");
     c.finish();
 }
 
@@ -826,30 +798,5 @@ fn dictionary() {
         "common word: correction only, not in Whisper's vocabulary",
     );
     c.equal(s.learn(&[fix("contoso", "Contoso")], "historique"), Vec::<String>::new(), "case only of a word already in the vocabulary: nothing");
-
-    let vocab: Vec<String> = (1..=60).map(|i| format!("Mot{i}x")).collect();
-    let ranked = vocabulary_rank::ordered(&vocab, &["on parle de mot58x et de Mot59x".to_string(), "encore MOT59X".into()]);
-    c.equal(ranked[..3].to_vec(), vec!["Mot59x".to_string(), "Mot58x".into(), "Mot1x".into()], "vocabulary: words of recent dictations first, then the dictionary's order");
-    c.equal(ranked.iter().collect::<HashSet<_>>(), vocab.iter().collect::<HashSet<_>>(), "vocabulary: no word lost in the ranking");
-    c.equal(
-        vocabulary_rank::ordered(&["A".to_string(), "B".into()], &["b".to_string()]),
-        vec!["A".to_string(), "B".into()],
-        "small vocabulary: order kept, everything fits in the prompt",
-    );
-    c.finish();
-}
-
-#[test]
-fn audio() {
-    let mut c = Checks::new("Audio");
-    let samples: Vec<f32> = (0..16000).map(|i| ((i as f64 / 10.0).sin() as f32) * 0.5).collect();
-    let data = wav::encode(&samples, wav::SAMPLE_RATE);
-    c.equal(data.len(), 44 + samples.len() * 2, "WAV size");
-    let path = std::env::temp_dir().join(format!("dictee-test-{}.wav", uuid::Uuid::new_v4()));
-    fs::write(&path, &data).unwrap();
-    let back = read_wav16(&fs::read(&path).unwrap_or_default());
-    let _ = fs::remove_file(&path);
-    c.equal(back.len(), samples.len(), "WAV read back: number of samples");
-    c.expect(back.iter().zip(&samples).all(|(a, b)| (a - b).abs() < 0.001), "WAV read back identical");
     c.finish();
 }

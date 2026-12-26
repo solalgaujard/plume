@@ -1,224 +1,241 @@
-//! The transcriber of the app: one Whisper model in memory, swappable, behind the `Transcribe` door of a
-//! dictation. It also keeps the time of the last transcriptions, which is how Plume knows the speed of the
-//! machine it runs on.
+//! The model that turns speech into words, in memory only around a dictation.
+//!
+//! It loads in a fraction of a second, less than the system takes to bring back the memory of a program left idle.
+//! So it is loaded when a dictation starts, while the person speaks, and freed a few minutes after the last one.
 
-use std::collections::{HashMap, VecDeque};
-use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::{Duration, Instant};
 
-use plume_core::spoken_language;
+use plume_speech::{Failure, Hints, Speech, Word, SAMPLE_RATE};
 
-use crate::session::{Transcribe, Transcript};
-use crate::whisper::{AudioContext, Stages, Timing, WhisperEngine, WhisperOptions, Woken, SAFE_FITTED_FRAMES, WARM_FOR};
 use crate::EngineError;
 
-/// How many recent transcriptions the speed is computed on.
-const KEPT: usize = 40;
-/// Above this wait for a short dictation with the full 30 s window, the fitted window is worth its small cost
-/// in accuracy (measured: 40 to 64 % faster, 2 more word errors in 268).
-const SLOW_SECONDS: f64 = 1.0;
+/// How long the model stays in memory after its last use.
+const KEPT_FOR: Duration = Duration::from_secs(180);
+/// Silence added on each side of the audio: a word cut close is heard better.
+const MARGIN: usize = SAMPLE_RATE / 4;
 
-/// A wake-up costs about what the start-up test measures (one pass of the encoder), and a dictation shorter than
-/// it waits for its end. The model is only woken when it has been left alone for this many times that cost: a
-/// wake-up that was not needed can then never take more than one part in sixty of the time. 30 s on an M4 Pro
-/// (0.49 s at the test), 45 s on a MacBook Air M2 (0.75 s), two and a half minutes on a processor alone (2.5 s).
-const WAKE_COST_RATIO: f64 = 60.0;
-
-#[derive(Default)]
-pub struct Transcriber {
-    engine: RwLock<Option<Arc<WhisperEngine>>>,
-    timings: Mutex<VecDeque<Timing>>,
-    /// How long after its last use the loaded model is taken as warm (see `warm_for`).
-    warm_for: Mutex<Duration>,
+/// Turns a piece of a dictation into words.
+pub trait Transcribe: Send + Sync {
+    fn transcribe(&self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, EngineError>;
 }
 
-/// How long the model is taken as warm after its last use, from the time of the start-up test on this machine.
-fn warm_for(test_seconds: f64) -> Duration {
-    Duration::from_secs_f64(test_seconds * WAKE_COST_RATIO).max(WARM_FOR)
+/// The files of a model on this machine. `detector`: see `Speech::load`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelFiles {
+    pub model: PathBuf,
+    pub detector: Option<PathBuf>,
+}
+
+trait Model: Send {
+    fn run(&mut self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, Failure>;
+}
+
+impl Model for Speech {
+    fn run(&mut self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, Failure> {
+        self.transcribe(samples, hints)
+    }
+}
+
+type Loader = Box<dyn Fn(&ModelFiles, bool) -> Result<Box<dyn Model>, Failure> + Send + Sync>;
+
+/// A model in memory, and when it was last used.
+type Loaded = Option<(Box<dyn Model>, Instant)>;
+
+pub struct Transcriber {
+    load: Loader,
+    files: Mutex<Option<ModelFiles>>,
+    /// Held during a computation: there is one at a time.
+    loaded: Mutex<Loaded>,
+}
+
+impl Default for Transcriber {
+    fn default() -> Self {
+        Transcriber::with(Box::new(|files, gpu| {
+            Speech::load(&files.model, files.detector.as_deref(), gpu).map(|speech| Box::new(speech) as Box<dyn Model>)
+        }))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Transcriber {
-    pub fn new() -> Transcriber {
-        Transcriber::default()
+    fn with(load: Loader) -> Transcriber {
+        Transcriber { load, files: Mutex::default(), loaded: Mutex::default() }
     }
 
-    pub fn is_loaded(&self) -> bool {
-        self.engine.read().unwrap_or_else(|p| p.into_inner()).is_some()
-    }
-
-    /// Loads a model and makes it the current one. Runs a short speed test first with the full window; on a slow
-    /// machine the model is loaded again with a window fitted to the audio.
-    pub fn load(&self, model: &Path, vad: Option<&Path>, use_gpu: bool) -> Result<SpeedTest, EngineError> {
-        let mut options = WhisperOptions { use_gpu, ..WhisperOptions::default() };
-        let mut engine = WhisperEngine::load(model, vad, &options)?;
-        let mut test = speed_test(&engine)?;
-        if test.seconds > SLOW_SECONDS {
-            options.audio_context = AudioContext::Fitted { min_frames: SAFE_FITTED_FRAMES };
-            drop(engine);
-            engine = WhisperEngine::load(model, vad, &options)?;
-            test = SpeedTest { fitted: true, ..speed_test(&engine)? };
+    /// Chooses the model of the next dictations.
+    pub fn use_model(&self, files: ModelFiles) {
+        let before = lock(&self.files).replace(files.clone());
+        if before != Some(files) {
+            self.unload();
         }
-        log::info!("whisper ready: {:.2}s for a short dictation (fitted window: {})", test.seconds, test.fitted);
-        *self.warm_for.lock().unwrap_or_else(|p| p.into_inner()) = warm_for(test.seconds);
-        *self.engine.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(engine));
-        self.timings.lock().unwrap_or_else(|p| p.into_inner()).clear();
-        Ok(test)
     }
 
-    /// Frees the model. whisper.cpp must be freed before the process exits.
+    pub fn has_model(&self) -> bool {
+        lock(&self.files).is_some()
+    }
+
+    /// Brings the model into memory. Called when a dictation starts, off the thread that conducts it.
+    pub fn prepare(&self) {
+        if let Err(error) = self.model(&mut lock(&self.loaded), true) {
+            log::warn!("{error}: tried again at the end of the dictation");
+        }
+    }
+
+    /// Frees the model when it has not been used for a while. Never waits for a computation.
+    pub fn rest(&self) {
+        self.free_after(KEPT_FOR);
+    }
+
+    fn free_after(&self, idle: Duration) {
+        let mut loaded = match self.loaded.try_lock() {
+            Ok(loaded) => loaded,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        if loaded.as_ref().is_some_and(|(_, used)| used.elapsed() >= idle) {
+            *loaded = None;
+            log::info!("speech model freed");
+        }
+    }
+
+    /// Frees the model now: whisper.cpp wants it done before the program ends.
     pub fn unload(&self) {
-        *self.engine.write().unwrap_or_else(|p| p.into_inner()) = None;
+        *lock(&self.loaded) = None;
     }
 
-    fn current(&self) -> Result<Arc<WhisperEngine>, EngineError> {
-        self.engine.read().unwrap_or_else(|p| p.into_inner()).clone().ok_or_else(|| EngineError::Whisper("no model loaded".into()))
-    }
-
-    /// Called when a dictation starts: if the model has been left alone, brings it back while the person speaks
-    /// (see `WhisperEngine::wake`). Blocks for the time of the wake-up: call it off the thread that conducts the
-    /// dictation.
-    pub fn wake(&self) {
-        // `PLUME_WAKE_AFTER`: seconds without a dictation after which the model is woken, in place of the delay
-        // computed for this machine. For tests: with 0 every dictation wakes the model.
-        let asked = std::env::var("PLUME_WAKE_AFTER").ok().and_then(|v| v.parse::<f64>().ok()).filter(|s| s.is_finite() && *s >= 0.0);
-        let warm_for = asked.map_or_else(|| *self.warm_for.lock().unwrap_or_else(|p| p.into_inner()), Duration::from_secs_f64);
-        if let Some(woken) = self.wake_after(warm_for) {
-            log::info!(
-                "whisper woken in {:.2}s after {:.0}s unused (whisper {:.2}s, detector {:.2}s)",
-                woken.whisper + woken.detector,
-                woken.unused,
-                woken.whisper,
-                woken.detector
-            );
+    fn model<'a>(&self, loaded: &'a mut Loaded, gpu: bool) -> Result<&'a mut Box<dyn Model>, Failure> {
+        if loaded.is_none() {
+            let files = lock(&self.files).clone().ok_or_else(|| Failure("no speech model on this machine yet".into()))?;
+            let started = Instant::now();
+            let model = (self.load)(&files, gpu)?;
+            log::info!("speech model loaded in {:.2}s", started.elapsed().as_secs_f64());
+            *loaded = Some((model, Instant::now()));
         }
-    }
-
-    /// The wake-up itself, for a model left alone for at least `unused`. `None`: no model, or nothing to do.
-    pub fn wake_after(&self, unused: Duration) -> Option<Woken> {
-        // The model is held in place for the time of the wake-up: `unload`, when the app quits, waits for its end
-        // and frees the model itself (whisper.cpp must be freed before the process exits).
-        let engine = self.engine.read().unwrap_or_else(|p| p.into_inner());
-        engine.as_ref()?.wake(&speed_sample(), unused)
-    }
-
-    /// Seconds of audio transcribed per second over the recent dictations; `None` before the first one.
-    pub fn speed(&self) -> Option<f64> {
-        let timings = self.timings.lock().unwrap_or_else(|p| p.into_inner());
-        let (audio, spent) = timings.iter().fold((0.0, 0.0), |(a, s), t| (a + t.audio_seconds, s + t.seconds));
-        (spent > 0.0).then(|| audio / spent)
-    }
-
-    /// Median time of the recent transcriptions; `None` before the first one.
-    pub fn typical_wait(&self) -> Option<f64> {
-        let timings = self.timings.lock().unwrap_or_else(|p| p.into_inner());
-        let mut seconds: Vec<f64> = timings.iter().map(|t| t.seconds).collect();
-        if seconds.is_empty() {
-            return None;
-        }
-        seconds.sort_by(f64::total_cmp);
-        Some(seconds[seconds.len() / 2])
+        let (model, used) = loaded.as_mut().expect("just loaded");
+        *used = Instant::now();
+        Ok(model)
     }
 }
 
 impl Transcribe for Transcriber {
-    fn transcribe(&self, samples: &[f32], language: &str, prompt: &str) -> Result<Transcript, EngineError> {
-        let engine = self.current()?;
-        // Several languages chosen ("fr+en"): the language of this chunk is decided among them only.
-        let candidates = spoken_language::candidates(language);
-        let mut choosing = Stages::default();
-        let language = if candidates.len() > 1 {
-            let (scores, cost) = engine.language_scores(samples, &candidates).unwrap_or_default();
-            choosing = cost;
-            let scores: HashMap<String, f32> = scores.into_iter().collect();
-            spoken_language::pick(&candidates, &scores).unwrap_or_else(|| candidates[0].clone())
-        } else {
-            language.to_string()
-        };
-        let (text, timing, used) = engine.transcribe_detecting(samples, &language, prompt)?;
-        let mut timings = self.timings.lock().unwrap_or_else(|p| p.into_inner());
-        if timings.len() == KEPT {
-            timings.pop_front();
+    fn transcribe(&self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, EngineError> {
+        let mut audio = vec![0.0; MARGIN];
+        audio.extend_from_slice(samples);
+        audio.resize(audio.len() + MARGIN, 0.0);
+        let mut loaded = lock(&self.loaded);
+        let mut last = None;
+        // A graphics card busy with something else can refuse a computation, and the model is then lost with it. A
+        // new one is loaded and the piece is done again, the last time on the processor.
+        for gpu in [true, true, false] {
+            match self.model(&mut loaded, gpu).and_then(|model| model.run(&audio, hints)) {
+                Ok(words) => {
+                    if !gpu {
+                        *loaded = None; // the next dictation gives the graphics card another chance
+                    }
+                    return Ok(words);
+                }
+                Err(error) => {
+                    log::warn!("transcription failed on the {}: {error}", if gpu { "graphics card" } else { "processor" });
+                    *loaded = None;
+                    last = Some(error);
+                }
+            }
         }
-        timings.push_back(timing);
-        let stages = Stages { language: choosing.language, queue: choosing.queue + timing.stages.queue, ..timing.stages };
-        Ok(Transcript { text, language: used, stages })
+        Err(EngineError::Transcription(last.map(|e| e.to_string()).unwrap_or_default()))
     }
-}
-
-/// How long this machine takes for a short dictation with the loaded model.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpeedTest {
-    /// Seconds to transcribe six seconds of audio.
-    pub seconds: f64,
-    /// The model runs with a window fitted to the audio.
-    pub fitted: bool,
-}
-
-/// Six seconds of real speech shipped inside the app (the opening of John F. Kennedy's inaugural address,
-/// a public-domain recording that whisper.cpp uses as its sample). A synthetic signal does not do: on a
-/// processor alone, Whisper can spend fifteen seconds decoding a tone it cannot make sense of, where the same
-/// length of speech takes one.
-const SPEED_SAMPLE: &[u8] = include_bytes!("../assets/speed-test.wav");
-
-fn speed_sample() -> Vec<f32> {
-    hound::WavReader::new(std::io::Cursor::new(SPEED_SAMPLE))
-        .map(|mut reader| reader.samples::<i16>().filter_map(Result::ok).map(|s| s as f32 / 32768.0).collect())
-        .unwrap_or_default()
-}
-
-/// Times one transcription of the sample. The model was just loaded: the first run pays for the warm-up of a
-/// GPU, so on a GPU the second run is the one measured; on a processor the first is already representative.
-fn speed_test(engine: &WhisperEngine) -> Result<SpeedTest, EngineError> {
-    let audio = speed_sample();
-    let (_, first) = engine.transcribe(&audio, "en", "")?;
-    // A slow first run is not repeated: the wait at start-up would double for nothing.
-    let timing = if first.seconds > 1.5 { first } else { engine.transcribe(&audio, "en", "")?.1 };
-    Ok(SpeedTest { seconds: timing.seconds, fitted: false })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    /// A model that writes the length of what it hears, or fails.
+    struct Fake(bool);
+
+    impl Model for Fake {
+        fn run(&mut self, samples: &[f32], _: Hints) -> Result<Vec<Word>, Failure> {
+            if self.0 {
+                return Err(Failure("the graphics card refused".into()));
+            }
+            Ok(vec![Word { text: samples.len().to_string(), confidence: 1.0 }])
+        }
+    }
+
+    /// A transcriber whose first `failures` models fail, and what each load asked for (`true`: the graphics card).
+    fn failing(failures: usize) -> (Transcriber, Arc<Mutex<Vec<bool>>>) {
+        let loads = Arc::new(Mutex::new(Vec::new()));
+        let (seen, count) = (loads.clone(), AtomicUsize::new(0));
+        let transcriber = Transcriber::with(Box::new(move |_, gpu| {
+            seen.lock().unwrap().push(gpu);
+            Ok(Box::new(Fake(count.fetch_add(1, Ordering::Relaxed) < failures)))
+        }));
+        transcriber.use_model(ModelFiles { model: "a.bin".into(), detector: None });
+        (transcriber, loads)
+    }
+
+    fn hear(transcriber: &Transcriber) -> Result<String, EngineError> {
+        transcriber.transcribe(&[0.1; 100], Hints::default()).map(|words| words[0].text.clone())
+    }
+
+    #[test]
+    fn a_model_is_loaded_once_and_hears_the_audio_with_its_margins() {
+        let (transcriber, loads) = failing(0);
+        transcriber.prepare();
+        assert_eq!(hear(&transcriber).unwrap(), (100 + 2 * MARGIN).to_string());
+        hear(&transcriber).unwrap();
+        assert_eq!(*loads.lock().unwrap(), [true]);
+    }
+
+    #[test]
+    fn a_failed_graphics_card_does_not_lose_the_dictation() {
+        let (transcriber, loads) = failing(1);
+        assert!(hear(&transcriber).is_ok());
+        assert_eq!(*loads.lock().unwrap(), [true, true]);
+
+        // It keeps failing: the processor takes over, then the card gets another chance.
+        let (transcriber, loads) = failing(2);
+        assert!(hear(&transcriber).is_ok());
+        assert!(hear(&transcriber).is_ok());
+        assert_eq!(*loads.lock().unwrap(), [true, true, false, true]);
+
+        assert!(hear(&failing(9).0).is_err());
+    }
+
+    #[test]
+    fn an_idle_model_is_freed_and_a_recent_one_kept() {
+        let (transcriber, loads) = failing(0);
+        hear(&transcriber).unwrap();
+        transcriber.rest();
+        hear(&transcriber).unwrap();
+        assert_eq!(loads.lock().unwrap().len(), 1);
+        transcriber.free_after(Duration::ZERO);
+        hear(&transcriber).unwrap();
+        assert_eq!(loads.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn another_model_replaces_the_one_in_memory() {
+        let (transcriber, loads) = failing(0);
+        hear(&transcriber).unwrap();
+        transcriber.use_model(ModelFiles { model: "a.bin".into(), detector: None });
+        hear(&transcriber).unwrap();
+        transcriber.use_model(ModelFiles { model: "b.bin".into(), detector: None });
+        hear(&transcriber).unwrap();
+        assert_eq!(loads.lock().unwrap().len(), 2);
+    }
 
     #[test]
     fn without_a_model_a_transcription_fails_cleanly() {
-        let t = Transcriber::new();
-        assert!(!t.is_loaded());
-        assert!(t.transcribe(&[0.0; 1600], "fr", "").is_err());
-        // Waking a model that is not there does nothing, and does not fail.
-        t.wake();
-        assert_eq!(t.wake_after(Duration::ZERO), None);
-        assert_eq!(t.speed(), None);
-        assert_eq!(t.typical_wait(), None);
-    }
-
-    #[test]
-    fn a_slow_machine_wakes_its_model_less_often() {
-        assert_eq!(warm_for(0.49), Duration::from_secs(30)); // a graphics card: never under half a minute
-        assert_eq!(warm_for(0.75), Duration::from_secs(45));
-        assert_eq!(warm_for(2.5), Duration::from_secs(150)); // a processor alone
-        assert_eq!(warm_for(9.0), Duration::from_secs(540));
-    }
-
-    #[test]
-    fn speed_is_audio_over_time() {
-        let t = Transcriber::new();
-        {
-            let mut timings = t.timings.lock().unwrap();
-            timings.push_back(Timing { audio_seconds: 6.0, seconds: 0.5, ..Timing::default() });
-            timings.push_back(Timing { audio_seconds: 12.0, seconds: 1.0, ..Timing::default() });
-            timings.push_back(Timing { audio_seconds: 2.0, seconds: 0.5, ..Timing::default() });
-        }
-        assert_eq!(t.speed(), Some(10.0));
-        assert_eq!(t.typical_wait(), Some(0.5));
-    }
-
-    #[test]
-    fn the_speed_sample_is_six_seconds_of_audible_speech() {
-        let s = speed_sample();
-        assert_eq!(s.len(), 96_000);
-        let peak = s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        assert!(peak > 0.1 && peak <= 1.0, "{peak}");
+        let transcriber = Transcriber::default();
+        assert!(!transcriber.has_model());
+        transcriber.prepare();
+        assert!(hear(&transcriber).is_err());
     }
 }

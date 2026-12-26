@@ -119,9 +119,9 @@ impl HistoryEntry {
     /// Title of a dictation in the menu: the time, then the start of the text; a cancelled one says so.
     pub fn menu_title(&self, limit: usize, calendar: &Calendar, lang: Lang) -> String {
         let flat_owned = self.text.replace('\n', " ");
-        let flat = u::trim_whitespaces(&flat_owned);
+        let flat = flat_owned.trim();
         let shown = if u::count(flat) > limit {
-            format!("{}…", u::trim_whitespaces(u::prefix(flat, limit)))
+            format!("{}…", u::prefix(flat, limit).trim())
         } else {
             flat.to_string()
         };

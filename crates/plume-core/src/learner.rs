@@ -138,7 +138,7 @@ fn tokens(s: &str) -> Vec<Token> {
     re::find_all(&TOKEN, s)
         .into_iter()
         .map(|(start, end)| {
-            let before = u::trim_whitespaces_and_newlines(&s[..start]);
+            let before = s[..start].trim();
             let sentence_start = match u::graphemes(before).next_back() {
                 None => true,
                 Some(last) => [".", "!", "?", ":", "\n"].contains(&last),

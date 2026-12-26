@@ -202,5 +202,5 @@ pub fn moment(date: Timestamp, now: Timestamp, calendar: &Calendar, lang: Lang) 
 
 /// Text folded for search: no case, no accents.
 pub fn folded(s: &str) -> String {
-    u::fold_case_diacritics(s)
+    u::fold_diacritics(s).to_lowercase()
 }

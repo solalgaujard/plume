@@ -6,8 +6,6 @@ pub struct Paths {
     /// Settings, history, models, recordings.
     pub data: PathBuf,
     pub logs: PathBuf,
-    /// Data folder of the Mac-only Plume 1 (the Swift app), when there is one to import from.
-    pub legacy: Option<PathBuf>,
 }
 
 fn home() -> PathBuf {
@@ -17,22 +15,20 @@ fn home() -> PathBuf {
 /// `PLUME_DATA_DIR` moves everything into one folder: for tests and for running a second copy.
 pub fn resolve() -> Paths {
     if let Some(dir) = std::env::var_os("PLUME_DATA_DIR").map(PathBuf::from) {
-        return Paths { logs: dir.join("logs"), data: dir, legacy: None };
+        return Paths { logs: dir.join("logs"), data: dir };
     }
     if cfg!(target_os = "macos") {
         let library = home().join("Library");
-        let legacy = library.join("Application Support").join("Dictee");
         Paths {
             data: library.join("Application Support").join("Plume"),
             logs: library.join("Logs").join("Plume"),
-            legacy: legacy.is_dir().then_some(legacy),
         }
     } else if cfg!(windows) {
         let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"));
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"));
-        Paths { data: roaming.join("Plume"), logs: local.join("Plume").join("logs"), legacy: None }
+        Paths { data: roaming.join("Plume"), logs: local.join("Plume").join("logs") }
     } else {
         let base = home().join(".local").join("share").join("plume");
-        Paths { logs: base.join("logs"), data: base, legacy: None }
+        Paths { logs: base.join("logs"), data: base }
     }
 }

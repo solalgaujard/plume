@@ -13,12 +13,10 @@ use plume_core::json::{self, swift_double, JsonStyle};
 use plume_core::log::{Cat, Level, Log};
 use plume_core::persistence::{DataFolder, Persistence};
 use plume_core::settings::{
-    Defaults, Engine, InterfaceLanguage, Settings, SettingsStore, Style, TranscriptionModel,
+    Defaults, Engine, InterfaceLanguage, Settings, SettingsStore, Style,
 };
-use plume_core::spoken_language;
 use plume_core::text_rules as tr;
 use plume_core::unicode as u;
-use plume_core::whisper_state::WhisperState;
 use plume_core::{Lang, Os};
 
 // ── English rules, which must not change a French result ─────────────────────────────────────────────────────
@@ -84,9 +82,16 @@ fn prompts_by_language() {
     let en = cleaner::cleanup_prompt(&vocab, Style::Neutral, true, Lang::En);
     assert!(en.starts_with("You are a dictation corrector."));
     assert!(en.contains("Exact spelling of these names: Claude, GitHub.\n\n\nExample\nDictation: yeah so hi Mark"));
-    assert_eq!(Lang::for_dictation("fr"), Lang::Fr);
-    assert_eq!(Lang::for_dictation("en"), Lang::En);
-    assert_eq!(Lang::for_dictation("de"), Lang::En);
+    for (text, lang) in [
+        ("Salut Marc, est-ce que tu peux m'envoyer le devis lundi ?", Lang::Fr),
+        ("Ok, c'est parti.", Lang::Fr),
+        ("Hi Marc, can you send me the quote on Monday?", Lang::En),
+        ("Kannst du mir das Angebot am Montag schicken?", Lang::En),
+        ("Hola, ¿me puedes mandar el presupuesto que pedí la semana pasada?", Lang::En),
+        ("Ciao, mi mandi il preventivo che ti ho chiesto?", Lang::En),
+    ] {
+        assert_eq!(Lang::of_text(text), lang, "{text}");
+    }
     let (system, user) = cleaner::command_prompts("translate into French", Some("Hello"), Lang::En);
     assert!(system.starts_with("You transform a text"));
     assert_eq!(user, "Instruction: translate into French\n\nText:\nHello");
@@ -100,15 +105,6 @@ fn prompts_by_language() {
 fn labels_in_both_languages() {
     assert_eq!(Engine::ClaudeCode.short(Lang::Fr), "Claude (abonnement)");
     assert_eq!(Engine::ClaudeCode.short(Lang::En), "Claude (subscription)");
-    assert_eq!(WhisperState::Downloading { percent: 42 }.text(Lang::En), "Downloading the transcription model: 42%");
-    assert_eq!(spoken_language::label("fr+en", Lang::En), "French and English");
-    // A voice in the room in another alphabet is not the dictation.
-    assert!(spoken_language::foreign_script("追いかけましょうか", "fr"));
-    assert!(spoken_language::foreign_script("Спасибо за просмотр", "fr+en"));
-    assert!(!spoken_language::foreign_script("Ça dépend, c'est déjà très propre. Über, naïve, cœur.", "fr+en+de"));
-    assert!(!spoken_language::foreign_script("Le mot 東京 au milieu d'une phrase en français", "fr"));
-    assert!(!spoken_language::foreign_script("追いかけましょうか", "auto"));
-    assert!(!spoken_language::foreign_script("... 12", "fr"));
     assert_eq!(formats::count(113_707, Lang::En), "113,707");
     assert_eq!(formats::compact(1_240_000, Lang::En), "1.2\u{a0}million");
     assert_eq!(formats::plural(0, "dictation", "dictations", Lang::En), "0\u{a0}dictations");
@@ -162,19 +158,16 @@ fn app_rules_per_system() {
 #[test]
 fn new_settings_keys() {
     let d = Settings::defaults_for(Os::MacOS);
-    assert_eq!(d.transcription_model, TranscriptionModel::Auto);
+    assert_eq!(d.language, "auto");
     assert_eq!(d.interface_language, InterfaceLanguage::System);
-    let s = Settings::decode(br#"{"transcriptionModel":"small","interfaceLanguage":"en"}"#, Os::MacOS).unwrap();
-    assert_eq!(s.transcription_model, TranscriptionModel::Small);
+    let s = Settings::decode(br#"{"language":"ja","interfaceLanguage":"en"}"#, Os::MacOS).unwrap();
+    assert_eq!(s.language, "ja");
     assert_eq!(s.interface_language, InterfaceLanguage::En);
-    let s = Settings::decode(br#"{"transcriptionModel":"huge","interfaceLanguage":42}"#, Os::MacOS).unwrap();
-    assert_eq!(s.transcription_model, TranscriptionModel::Auto);
+    let s = Settings::decode(br#"{"language":"fr+en","interfaceLanguage":42}"#, Os::MacOS).unwrap();
+    assert_eq!(s.language, "auto");
     assert_eq!(s.interface_language, InterfaceLanguage::System);
     let json = d.to_json_string();
-    assert!(json.contains("\"transcriptionModel\" : \"auto\""));
     assert!(json.contains("\"interfaceLanguage\" : \"system\""));
-    assert_eq!(TranscriptionModel::from_raw("medium"), Some(TranscriptionModel::Medium));
-    assert_eq!(TranscriptionModel::from_raw("large-v3-turbo"), None);
 }
 
 #[test]
@@ -202,7 +195,7 @@ fn neutral_defaults_and_seeding() {
 #[test]
 fn settings_file_written_as_swift_writes_it() {
     // Layout of JSONEncoder with [.prettyPrinted, .sortedKeys]: " : ", two spaces, "\/", empty containers.
-    let file = "{\n  \"aiForStyle\" : {\n    \"code\" : false\n  },\n  \"appRules\" : [\n\n  ],\n  \"appearance\" : \"dark\",\n  \"autoLearn\" : true,\n  \"autoReview\" : false,\n  \"duckVolume\" : true,\n  \"engine\" : \"local\",\n  \"fixes\" : [\n    {\n      \"from\" : \"a\",\n      \"id\" : \"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60\",\n      \"learned\" : true,\n      \"source\" : \"revue\",\n      \"to\" : \"B\"\n    }\n  ],\n  \"hotkey\" : \"rightOption\",\n  \"idlePill\" : true,\n  \"interfaceLanguage\" : \"system\",\n  \"keepClipboard\" : true,\n  \"language\" : \"fr+en\",\n  \"localModel\" : \"local\",\n  \"localURL\" : \"http:\\/\\/127.0.0.1:8179\\/v1\\/chat\\/completions\",\n  \"microphoneUID\" : \"BuiltIn\",\n  \"polishEngine\" : \"claude\",\n  \"polishForStyle\" : {\n\n  },\n  \"seededDefaults\" : 2,\n  \"smartSpacing\" : true,\n  \"snippets\" : [\n\n  ],\n  \"sounds\" : false,\n  \"spokenCommands\" : true,\n  \"transcriptionModel\" : \"auto\",\n  \"vocabulary\" : [\n    \"Zorglub\"\n  ]\n}";
+    let file = "{\n  \"aiForStyle\" : {\n    \"code\" : false\n  },\n  \"appRules\" : [\n\n  ],\n  \"appearance\" : \"dark\",\n  \"autoLearn\" : true,\n  \"autoReview\" : false,\n  \"duckVolume\" : true,\n  \"engine\" : \"local\",\n  \"fixes\" : [\n    {\n      \"from\" : \"a\",\n      \"id\" : \"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60\",\n      \"learned\" : true,\n      \"source\" : \"revue\",\n      \"to\" : \"B\"\n    }\n  ],\n  \"hotkey\" : \"rightOption\",\n  \"idlePill\" : true,\n  \"interfaceLanguage\" : \"system\",\n  \"keepClipboard\" : true,\n  \"language\" : \"ja\",\n  \"localModel\" : \"local\",\n  \"localURL\" : \"http:\\/\\/127.0.0.1:8179\\/v1\\/chat\\/completions\",\n  \"microphoneUID\" : \"BuiltIn\",\n  \"polishEngine\" : \"claude\",\n  \"polishForStyle\" : {\n\n  },\n  \"seededDefaults\" : 2,\n  \"smartSpacing\" : true,\n  \"snippets\" : [\n\n  ],\n  \"sounds\" : false,\n  \"spokenCommands\" : true,\n  \"vocabulary\" : [\n    \"Zorglub\"\n  ]\n}";
     let s = Settings::decode(file.as_bytes(), Os::MacOS).unwrap();
     assert_eq!(s.to_json_string(), file);
 }
@@ -267,16 +260,12 @@ fn dates_like_foundation() {
 }
 
 #[test]
-fn unicode_like_swift() {
-    assert_eq!(u::lowercased("ΟΔΟΣ"), "οδοσ"); // no final sigma, as Swift
-    assert_eq!(u::uppercased("ß"), "SS");
-    assert_eq!(u::fold_diacritics("Straße ÆØÅ œ ł"), "Straße ÆØA œ ł");
-    assert_eq!(u::fold_case_diacritics("Straße ÆØÅ ﬁ"), "strasse æøa fi");
-    assert_eq!(u::fold_diacritics("e\u{301}te\u{301}"), "ete");
+fn text_as_a_person_sees_it() {
+    assert_eq!(u::fold_diacritics("Ça dépend, e\u{301}te\u{301}"), "Ca depend, ete");
     assert_eq!(u::count("e\u{301}t🇫🇷"), 3);
+    assert_eq!((u::prefix("e\u{301}té", 1), u::suffix("e\u{301}té", 1), u::suffix("été", 9)), ("e\u{301}", "é", "été"));
     assert!(u::is_uppercase("É") && !u::is_uppercase("é") && !u::is_uppercase("1"));
-    // Swift crashes here (a two-character upper case); the port writes "SS".
-    assert_eq!(tr::capitalize_sentences("ßa"), "SSa");
+    assert_eq!(u::capitalize_first("élan"), "Élan");
 }
 
 #[test]

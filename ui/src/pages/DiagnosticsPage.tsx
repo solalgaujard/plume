@@ -51,7 +51,7 @@ export function DiagnosticsPage() {
     >
       <ScrollColumn>
         <RuledSection title={t('diag.state')}>
-          <Health ok={ready} label={t('diag.transcription')} value={ready ? t('diag.whisperReady') : transcriptionText(status, i18n)} />
+          <Health ok={ready} label={t('diag.transcription')} value={ready ? t('diag.speechReady', { model: system.model.name }) : transcriptionText(status, i18n)} />
           <Health ok={status.hotkeyActive} label={t('diag.hotkey')} value={status.hotkeyActive ? t('diag.active') : t('diag.inactive')} />
           {system.permissions.includes('accessibility') && <Health ok={ax} label={t('diag.ax')} value={ax ? t('diag.granted_f') : t('diag.toGrant')} />}
           <Health ok={mic} label={t('diag.mic')} value={mic ? t('diag.granted_m') : t('diag.toGrant')} />
@@ -69,7 +69,6 @@ export function DiagnosticsPage() {
           <Fact label={t('diag.crashes')} value={F.count(lang, crashes)} alert={crashes > 0} />
         </RuledSection>
 
-        {/* New in Plume 2: where the wait goes, step by step, for the latest dictations. */}
         <RuledSection title={t('diag.timings')} footer={diag?.timings.length ? t('diag.timingsFooter') : undefined}>
           {diag && diag.timings.length === 0 && <p className="label-muted row-pad">{t('diag.noTimings')}</p>}
           {diag && diag.timings.length > 0 && (

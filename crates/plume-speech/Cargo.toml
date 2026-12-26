@@ -1,0 +1,15 @@
+[package]
+name = "plume-speech"
+description = "Speech recognition by whisper.cpp (Parakeet and Whisper models) behind a small safe interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+log = "0.4"
+
+[build-dependencies]
+cc = "1"
+cmake = "0.1"

@@ -1,4 +1,4 @@
-//! The transcription models Plume can run, where they come from, and how they are fetched and verified.
+//! The speech models: which one a language needs, where it comes from, how it is fetched and verified.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use plume_core::lang::is_european;
+use plume_core::settings::AUTO;
 use sha2::{Digest, Sha256};
 
+use crate::transcriber::ModelFiles;
 use crate::EngineError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,65 +21,76 @@ pub struct ModelFile {
     pub sha256: &'static str,
 }
 
-/// A Whisper model, from the most accurate to the lightest.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
-    /// large-v3-turbo, quantised: the reference. Needs a GPU or a recent processor.
-    LargeTurbo,
-    /// small: about five times cheaper to run, noticeably weaker on proper nouns.
-    Small,
-    /// base: for machines that cannot run anything else.
-    Base,
+    /// Parakeet Ultra: 25 European languages, which it recognises by itself. On French, fewer errors than Whisper in
+    /// a fifth of the time (`docs/benchmarks.md`).
+    Parakeet,
+    /// Whisper large-v3-turbo: every other language.
+    Whisper,
 }
 
-impl Model {
-    pub const ALL: [Model; 3] = [Model::LargeTurbo, Model::Small, Model::Base];
+const PARAKEET: ModelFile = ModelFile {
+    name: "ggml-parakeet-ultra-0.6b-q5_k.bin",
+    url: "https://huggingface.co/LaToucheCarre/LaToucheCarre-Voix-S-Parakeet-Ultra-0.6B-Q5_K-GGML/resolve/3486ae453d6bae05451b9bfa1fce0de21bf63aea/ggml-parakeet-ultra-0.6b-q5_k.bin",
+    size: 491_715_559,
+    sha256: "da99352e5fffe9d4b2ae1652d84bd8a9a3b52ff61dd6b289c34e78767843a957",
+};
 
-    /// The value stored in the settings (`transcriptionModel`): a tier, not the name of a Whisper model, so the
-    /// model behind a tier can change without touching anyone's settings.
-    pub fn key(self) -> &'static str {
-        match self {
-            Model::LargeTurbo => "large",
-            Model::Small => "medium",
-            Model::Base => "small",
-        }
-    }
+const WHISPER: ModelFile = ModelFile {
+    name: "ggml-large-v3-turbo-q5_0.bin",
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+    size: 574_041_195,
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+};
 
-    pub fn from_key(key: &str) -> Option<Model> {
-        Model::ALL.into_iter().find(|m| m.key() == key)
-    }
-
-    pub fn file(self) -> ModelFile {
-        match self {
-            Model::LargeTurbo => ModelFile {
-                name: "ggml-large-v3-turbo-q5_0.bin",
-                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
-                size: 574_041_195,
-                sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
-            },
-            Model::Small => ModelFile {
-                name: "ggml-small-q5_1.bin",
-                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
-                size: 190_085_487,
-                sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
-            },
-            Model::Base => ModelFile {
-                name: "ggml-base-q5_1.bin",
-                url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
-                size: 59_707_625,
-                sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
-            },
-        }
-    }
-}
-
-/// Voice activity detection (Silero), used by every model.
-pub const VAD: ModelFile = ModelFile {
+/// Silero, the voice detector Whisper needs.
+const DETECTOR: ModelFile = ModelFile {
     name: "ggml-silero-v5.1.2.bin",
     url: "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin",
     size: 885_098,
     sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
 };
+
+/// Languages that Whisper knows and Parakeet does not.
+pub const OTHER_LANGUAGES: [&str; 75] = [
+    "af", "am", "ar", "as", "az", "ba", "be", "bn", "bo", "br", "bs", "ca", "cy", "eu", "fa", "fo", "gl", "gu", "ha", "haw", "he", "hi", "ht", "hy",
+    "id", "is", "ja", "jw", "ka", "kk", "km", "kn", "ko", "la", "lb", "ln", "lo", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "my", "ne", "nn", "no",
+    "oc", "pa", "ps", "sa", "sd", "si", "sn", "so", "sq", "sr", "su", "sw", "ta", "te", "tg", "th", "tk", "tl", "tr", "tt", "ur", "uz", "vi", "yi",
+    "yo", "yue", "zh",
+];
+
+impl Model {
+    pub const ALL: [Model; 2] = [Model::Parakeet, Model::Whisper];
+
+    /// The model for the language of the settings.
+    pub fn for_language(language: &str) -> Model {
+        if language == AUTO || is_european(language) {
+            Model::Parakeet
+        } else {
+            Model::Whisper
+        }
+    }
+
+    pub fn files(self) -> &'static [ModelFile] {
+        match self {
+            Model::Parakeet => &[PARAKEET],
+            Model::Whisper => &[WHISPER, DETECTOR],
+        }
+    }
+
+    /// What a person reads in the diagnostics.
+    pub fn name(self) -> &'static str {
+        match self {
+            Model::Parakeet => "Parakeet Ultra",
+            Model::Whisper => "Whisper large-v3-turbo",
+        }
+    }
+
+    pub fn megabytes(self) -> u64 {
+        self.files().iter().map(|f| f.size).sum::<u64>() / 1_000_000
+    }
+}
 
 /// The folder that holds the models.
 pub struct ModelStore {
@@ -90,12 +104,27 @@ impl ModelStore {
         Self { dir: dir.into(), busy: Mutex::new(()) }
     }
 
-    /// The models ready to run on this machine (with the voice detector they all need), most accurate first.
-    pub fn present(&self) -> Vec<Model> {
-        if !self.has(&VAD) {
-            return Vec::new();
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The files of a model, when they are all here.
+    pub fn installed(&self, model: Model) -> Option<ModelFiles> {
+        let mut paths = model.files().iter().filter(|f| self.has(f)).map(|f| self.path(f));
+        let files = ModelFiles { model: paths.next()?, detector: paths.next() };
+        (self.missing(model.files()).is_empty()).then_some(files)
+    }
+
+    /// Deletes everything but the files of `model`: the others can be downloaded again.
+    pub fn keep_only(&self, model: Model) {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if name.starts_with("ggml-") && !model.files().iter().any(|f| name.starts_with(f.name)) {
+                log::info!("{name} is not used any more: deleted");
+                let _ = fs::remove_file(&path);
+            }
         }
-        Model::ALL.into_iter().filter(|m| self.has(&m.file())).collect()
     }
 
     pub fn path(&self, file: &ModelFile) -> PathBuf {
@@ -109,20 +138,6 @@ impl ModelStore {
 
     pub fn missing(&self, files: &[ModelFile]) -> Vec<ModelFile> {
         files.iter().copied().filter(|f| !self.has(f)).collect()
-    }
-
-    /// Takes a model already on this machine (another Plume install) instead of downloading it again.
-    /// The copy is verified like a download.
-    pub fn adopt(&self, file: &ModelFile, from_dir: &Path) -> Result<bool, EngineError> {
-        let source = from_dir.join(file.name);
-        if self.has(file) || fs::metadata(&source).map(|m| m.len() != file.size).unwrap_or(true) {
-            return Ok(false);
-        }
-        fs::create_dir_all(&self.dir)?;
-        let part = self.dir.join(format!("{}.part", file.name));
-        fs::copy(&source, &part)?;
-        self.accept(file, &part)?;
-        Ok(true)
     }
 
     /// Downloads the missing files; `progress` receives 0…1 over the whole set.
@@ -183,8 +198,8 @@ pub fn sha256_of(path: &Path) -> Result<String, EngineError> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Where the models are fetched from. `PLUME_MODEL_MIRROR` replaces the host (a mirror of Hugging Face, for
-/// networks that cannot reach it; the files are verified by checksum wherever they come from).
+/// `PLUME_MODEL_MIRROR` replaces the host, for networks that cannot reach it. The files are verified by checksum
+/// wherever they come from.
 fn mirrored(url: &str) -> String {
     const HOST: &str = "https://huggingface.co";
     match std::env::var("PLUME_MODEL_MIRROR") {
@@ -205,9 +220,8 @@ fn retry_delay(attempt: u32) -> Duration {
     }
 }
 
-/// Fetches `url` into `dest`, `size` bytes in all. A model weighs up to 574 MB: when the connection drops, the
-/// download resumes where it stopped (a `dest` left by an earlier run counts too) instead of starting over.
-/// `progress` receives the bytes on disk so far. The content is verified by the caller.
+/// Fetches `url` into `dest`, `size` bytes in all. When the connection drops, the download resumes where it stopped,
+/// even in a later run. `progress` receives the bytes on disk so far. The content is verified by the caller.
 fn download(url: &str, dest: &Path, size: u64, mut progress: impl FnMut(u64)) -> Result<(), EngineError> {
     let mut idle = 0;
     loop {
@@ -306,24 +320,30 @@ mod tests {
     };
 
     #[test]
-    fn keys_round_trip() {
-        for m in Model::ALL {
-            assert_eq!(Model::from_key(m.key()), Some(m));
+    fn the_language_chooses_the_model() {
+        for language in ["auto", "fr", "en", "uk"] {
+            assert_eq!(Model::for_language(language), Model::Parakeet, "{language}");
         }
-        assert_eq!(Model::from_key("auto"), None);
+        for language in ["ja", "ar", "tr"] {
+            assert_eq!(Model::for_language(language), Model::Whisper, "{language}");
+        }
     }
 
     #[test]
-    fn only_models_with_their_voice_detector_are_present() {
-        let dir = temp_dir("present");
+    fn a_model_is_installed_with_all_its_files_and_the_others_are_deleted() {
+        let dir = temp_dir("installed");
         let store = ModelStore::new(&dir);
         let fake = |file: &ModelFile| fs::File::create(dir.join(file.name)).unwrap().set_len(file.size).unwrap();
-        fake(&Model::Base.file());
-        assert_eq!(store.present(), Vec::<Model>::new());
-        fake(&VAD);
-        assert_eq!(store.present(), vec![Model::Base]);
-        fake(&Model::LargeTurbo.file());
-        assert_eq!(store.present(), vec![Model::LargeTurbo, Model::Base]);
+        fake(&WHISPER);
+        assert_eq!(store.installed(Model::Whisper), None);
+        fake(&DETECTOR);
+        assert_eq!(store.installed(Model::Whisper), Some(ModelFiles { model: dir.join(WHISPER.name), detector: Some(dir.join(DETECTOR.name)) }));
+        fake(&PARAKEET);
+        fs::write(dir.join("notes.txt"), "mine").unwrap();
+        store.keep_only(Model::Parakeet);
+        assert_eq!(store.installed(Model::Parakeet), Some(ModelFiles { model: dir.join(PARAKEET.name), detector: None }));
+        assert_eq!(store.installed(Model::Whisper), None);
+        assert!(dir.join("notes.txt").exists());
     }
 
     #[test]
@@ -439,19 +459,5 @@ mod tests {
         download(&url, &dest, 300_000, |_| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body());
         assert_eq!(ranges.lock().unwrap().len(), 10);
-    }
-
-    #[test]
-    fn adopt_verifies_the_checksum() {
-        let from = temp_dir("from");
-        let dir = temp_dir("to");
-        let store = ModelStore::new(&dir);
-        fs::write(from.join("abc.bin"), b"abd").unwrap(); // right size, wrong content
-        assert!(store.adopt(&ABC, &from).is_err());
-        assert!(!store.has(&ABC));
-        fs::write(from.join("abc.bin"), b"abc").unwrap();
-        assert!(store.adopt(&ABC, &from).unwrap());
-        assert!(store.has(&ABC));
-        assert!(!store.adopt(&ABC, &from).unwrap()); // already there
     }
 }

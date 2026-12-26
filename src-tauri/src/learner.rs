@@ -34,7 +34,7 @@ pub fn stop(_plume: &Arc<Plume>) {
 
 /// To call right after a dictation was inserted.
 pub fn watch(plume: &Arc<Plume>, inserted: &str) {
-    let inserted = learner::normalized(plume_core::unicode::trim_whitespaces_and_newlines(inserted));
+    let inserted = learner::normalized(inserted.trim());
     let id = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
     if text_rules::words(&inserted).len() < 2 {
         return;
@@ -88,9 +88,7 @@ fn follow(plume: &Arc<Plume>, inserted: &str, id: u64) {
 }
 
 fn learn(plume: &Arc<Plume>, from: &str, to: &str) {
-    // A word the system's spell checker does not know has a chance of being a name.
-    let known = |word: &str| plume_platform::spelling_known(word, &["fr", "en"]).unwrap_or(true);
-    let fixes = learner::corrections(from, to, &known);
+    let fixes = learner::corrections(from, to, &plume_platform::is_ordinary_word);
     let list: Vec<String> = fixes.iter().map(|f| format!("{}→{}", f.from, f.to)).collect();
     log::info!("edit observed: {}", if list.is_empty() { "nothing to learn".to_string() } else { list.join(", ") });
     if !fixes.is_empty() {

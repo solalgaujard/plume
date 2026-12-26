@@ -9,11 +9,14 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// Language of the AI clean-up prompts for a dictation in this spoken language (`"fr"`, `"en"`, `"de"`…):
-    /// the French prompt, tuned by hand on measurements, for French; the English one otherwise.
-    /// Pass the language actually used for the chunk (the one picked among several, or the detected one).
-    pub fn for_dictation(spoken: &str) -> Lang {
-        if spoken.trim().eq_ignore_ascii_case("fr") {
+    /// Language of the AI prompts for a dictated text: the French ones when it is in French, else the English ones.
+    pub fn of_text(text: &str) -> Lang {
+        // Frequent in French and rare elsewhere: neither "la", which Spanish has, nor "du", which German has.
+        const FRENCH: &str = " je j tu il elle on nous vous c ça est et un une au aux dans avec pour pas qui mais ou où faut fait les ce cette sur mon mes moi toi oui ouais là y ne n qu été être comme plus très ";
+        let lower = text.to_lowercase();
+        let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let french = words.iter().filter(|w| FRENCH.contains(&format!(" {w} "))).count();
+        if french * 8 >= words.len().max(1) {
             Lang::Fr
         } else {
             Lang::En
@@ -57,4 +60,13 @@ impl Os {
             Os::Linux
         }
     }
+}
+
+/// Languages the default speech model recognises by itself.
+const EUROPEAN: [&str; 25] = [
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+];
+
+pub fn is_european(code: &str) -> bool {
+    EUROPEAN.contains(&code)
 }

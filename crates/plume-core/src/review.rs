@@ -146,7 +146,7 @@ pub fn parse(reply: &str) -> Option<Parsed> {
             body = &reply[after..after + b];
         }
     }
-    let v: Value = serde_json::from_str(u::trim_whitespaces_and_newlines(body)).ok()?;
+    let v: Value = serde_json::from_str(body.trim()).ok()?;
     let obj = v.as_object()?;
     // `as? [[String: Any]]`: the list is read only if every element is an object.
     let objects = |key: &str| -> Vec<&Map<String, Value>> {
@@ -201,8 +201,8 @@ pub fn decide(p: &Parsed, history: &[HistoryEntry], settings: &Settings, rejecte
     let now = Timestamp::now();
 
     for f in &p.fixes {
-        let from = u::trim_whitespaces(&f.from);
-        let to = u::trim_whitespaces(&f.to);
+        let from = f.from.trim();
+        let to = f.to.trim();
         if u::count(from) < 2
             || u::count(to) < 2
             || u::lowercased(from) == u::lowercased(to)
@@ -235,7 +235,7 @@ pub fn decide(p: &Parsed, history: &[HistoryEntry], settings: &Settings, rejecte
         });
     }
     for w in &p.words {
-        let word = u::trim_whitespaces(&w.word);
+        let word = w.word.trim();
         if u::count(word) < 3
             || vocab.contains(&u::lowercased(word))
             || rejected.contains(&u::lowercased(&format!("→{word}")))

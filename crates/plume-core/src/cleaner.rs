@@ -11,15 +11,15 @@ pub fn extract(s: &str) -> String {
     if let Some(a) = s.find("<texte>") {
         let after = a + "<texte>".len();
         if let Some(b) = s[after..].find("</texte>") {
-            return u::trim_whitespaces_and_newlines(&s[after..after + b]).to_string();
+            return s[after..after + b].trim().to_string();
         }
     }
     let replaced = s.replace("<texte>", "").replace("</texte>", "");
-    let mut t = u::trim_whitespaces_and_newlines(&replaced).to_string();
+    let mut t = replaced.trim().to_string();
     // "Corrected text:" and "Transformed text:" are new in Plume 2 (English replies).
     for prefix in ["Texte corrigé :", "Texte corrigé:", "Texte transformé :", "Texte :", "Corrected text:", "Transformed text:"] {
         if t.starts_with(prefix) {
-            t = u::trim_whitespaces_and_newlines(&t[prefix.len()..]).to_string();
+            t = t[prefix.len()..].trim().to_string();
         }
     }
     for (a, b) in [("\"", "\""), ("«", "»"), ("“", "”")] {
@@ -29,7 +29,7 @@ pub fn extract(s: &str) -> String {
         if count > 2 && first == Some(a) && last == Some(b) {
             let inner = &t[a.len()..t.len() - b.len()];
             if !u::graphemes(inner).any(|g| g == a) {
-                t = u::trim_whitespaces(inner).to_string();
+                t = inner.trim().to_string();
             }
         }
     }
@@ -83,7 +83,7 @@ We still haven't received the photos. We would need them before Thursday, otherw
 Keep me posted.</texte>";
 
 /// System prompt of the clean-up. The French one is the Swift prompt word for word (tuned by hand on measurements);
-/// the English one is its faithful translation, for dictations in another language (`Lang::for_dictation`).
+/// the English one is its faithful translation, for the other languages.
 pub fn cleanup_prompt(vocabulary: &[String], style: Style, polish: bool, lang: Lang) -> String {
     let names = vocabulary.join(", ");
     let line = style_line(style, lang);

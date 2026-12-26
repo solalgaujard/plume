@@ -1,4 +1,4 @@
-import type { HotkeyId, InterfaceLanguage, ModelInfo, TranscriptionModel } from '../backend/contract';
+import type { HotkeyId, InterfaceLanguage } from '../backend/contract';
 import { call, updateSettings, useApp } from '../app/store';
 import { permissionsGranted } from '../app/derived';
 import { deviceName } from '../components/Bits';
@@ -6,8 +6,6 @@ import { Button } from '../components/Button';
 import { Segmented, Select, Switch } from '../components/Controls';
 import { PageScaffold, RuledSection, ScrollColumn, SettingRow, StepRow, ToggleRow } from '../components/Layout';
 import { useI18n, type MessageKey } from '../i18n';
-
-const LANGS = ['fr', 'en', 'de', 'fr+en', 'fr+en+de', 'auto'];
 
 /** Settings: permissions, dictation, what happens while speaking, and the inserted text. */
 export function SettingsPage() {
@@ -19,6 +17,10 @@ export function SettingsPage() {
   const device = deviceName(system.platform, i18n);
   const granted = permissionsGranted(status, system);
   const mac = system.platform === 'macos';
+  const names = new Intl.DisplayNames([lang], { type: 'language' });
+  const languages = system.languages
+    .map((code) => ({ value: code, label: code === 'auto' ? t('lang.auto') : names.of(code) ?? code }))
+    .sort((a, b) => Number(b.value === 'auto') - Number(a.value === 'auto') || a.label.localeCompare(b.label, lang));
 
   const permissions = (
     <RuledSection title={t('set.permissions')}>
@@ -34,14 +36,6 @@ export function SettingsPage() {
       )}
     </RuledSection>
   );
-
-  const modelLabel = (id: TranscriptionModel) => t(`model.${id}` as MessageKey);
-  // A measured speed, as people say it: one decimal under ten times real time ("8,4×"), none above ("13×").
-  const speedLabel = (speed: number) =>
-    new Intl.NumberFormat(lang === 'fr' ? 'fr-FR' : 'en-US', { maximumFractionDigits: speed < 10 ? 1 : 0 }).format(speed);
-  const modelDetail = (m: ModelInfo) => !m.installed ? t('model.notInstalled', { size: `${m.sizeMB}\u00a0${lang === 'fr' ? 'Mo' : 'MB'}` }) : m.speed ? t('model.speed', { n: speedLabel(m.speed) }) : t('model.notMeasured');
-  const chosen = s.transcriptionModel ?? 'auto';
-  const chosenInfo = system.models.find((m) => m.id === (chosen === 'auto' ? system.autoModel : chosen));
 
   return (
     <PageScaffold title={t('page.settings')}>
@@ -67,30 +61,12 @@ export function SettingsPage() {
           </SettingRow>
           <SettingRow title={t('set.language')} detail={t('set.languageDetail')}>
             <Select label={t('set.language')} value={s.language} onChange={(language) => updateSettings({ language })}
-              options={(LANGS.includes(s.language) ? LANGS : [s.language, ...LANGS]).map((c) => ({ value: c, label: LANGS.includes(c) ? t(`lang.${c}` as MessageKey) : c }))} />
+              options={languages} />
           </SettingRow>
           <SettingRow title={t('set.mic')}>
             <Select label={t('set.mic')} value={s.microphoneUID ?? ''} onChange={(v) => updateSettings({ microphoneUID: v || null })}
               options={[{ value: '', label: t('set.systemMic') }, ...system.microphones.map((m) => ({ value: m.uid, label: m.name }))]} />
           </SettingRow>
-          <div className="setting model-setting">
-            <div className="setting-text">
-              <span className="setting-title">{t('set.model')}</span>
-              <span className="setting-detail">{t('set.modelDetail', { device })}</span>
-              {chosenInfo && (
-                <span className="setting-detail model-now">
-                  {chosen === 'auto' ? t('model.autoPick', { model: modelLabel(system.autoModel).toLowerCase(), device }) + ' · ' : ''}{modelDetail(chosenInfo)}
-                </span>
-              )}
-            </div>
-            <div className="setting-control model-control">
-              <Segmented<TranscriptionModel> label={t('set.model')} value={chosen} onChange={(transcriptionModel) => updateSettings({ transcriptionModel })}
-                options={(['auto', 'large', 'medium', 'small'] as const).map((v) => ({ value: v, label: modelLabel(v) }))} />
-              {chosenInfo && !chosenInfo.installed && (
-                <Button onClick={() => void call('download_model', { id: chosenInfo.id })}>{t('model.download')}</Button>
-              )}
-            </div>
-          </div>
         </RuledSection>
 
         <RuledSection title={t('set.during')}>

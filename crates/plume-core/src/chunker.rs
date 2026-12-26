@@ -1,13 +1,7 @@
-//! Cutting long dictations at silences, and the audio level helpers (Swift `Chunker`). 16 kHz mono `f32` samples.
-//! The arithmetic is done in `f32`, in the same order as Swift, so the results are bit for bit the same.
+//! Cutting long dictations at silences. 16 kHz mono samples.
 
 /// 30 ms at 16 kHz.
 const FRAME: usize = 480;
-
-/// Highest absolute sample.
-pub fn peak(s: &[f32]) -> f32 {
-    s.iter().fold(0.0f32, |m, v| m.max(v.abs()))
-}
 
 /// Energy of a slice (root mean square).
 pub fn rms(s: &[f32]) -> f32 {
@@ -19,16 +13,6 @@ pub fn rms(s: &[f32]) -> f32 {
         sum += v * v;
     }
     (sum / s.len() as f32).sqrt()
-}
-
-/// Weak or whispered voice: raise the level before Whisper (gain capped at 8).
-pub fn normalized(s: &[f32]) -> Vec<f32> {
-    let p = peak(s);
-    if !(p > 0.001 && p < 0.5) {
-        return s.to_vec();
-    }
-    let gain = (0.9f32 / p).min(8.0);
-    s.iter().map(|v| v * gain).collect()
 }
 
 /// Cut point in the middle of the longest silence of the zone `from..to`; failing that and if `force`, at the quietest

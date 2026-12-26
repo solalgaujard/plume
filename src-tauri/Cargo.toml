@@ -32,5 +32,3 @@ objc2-quartz-core = { version = "0.3", features = ["CALayer"] }
 default = []
 # Serves the built interface from inside the app (set by `tauri build`).
 custom-protocol = ["tauri/custom-protocol"]
-vulkan = ["plume-engine/vulkan"]
-cuda = ["plume-engine/cuda"]

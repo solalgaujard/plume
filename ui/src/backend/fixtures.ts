@@ -6,13 +6,15 @@
  * - `vide`: first launch.
  * No real dictation and no real name here.
  */
-import type { AppRule, AppState, HistoryEntry, LifetimeStats, ReviewState, Settings, Snippet, SystemInfo, WordFix } from './contract';
+import type { AppRule, AppState, Counters, HistoryEntry, Review, Settings, Snippet, SystemInfo, WordFix } from './contract';
+
+type ReviewState = Review['state'];
 
 export type DataSet = 'courant' | 'extreme' | 'vide';
 
 let seq = 0;
-/** Stable uppercase UUID-like ids, so screenshots are reproducible. */
-const id = (prefix: string) => `${prefix}${(++seq).toString(16).padStart(8, '0').toUpperCase()}-0000-4000-8000-000000000000`.slice(0, 36);
+/** Stable ids, so that screenshots are reproducible. */
+const id = (prefix: string) => `${prefix}${++seq}`;
 
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const ago = (now: Date, minutes: number) => iso(new Date(now.getTime() - minutes * 60_000));
@@ -52,7 +54,7 @@ function baseSettings(): Settings {
   return {
     hotkey: 'fn',
     appearance: 'system',
-    language: 'fr',
+    language: 'auto',
     engine: 'claudeCode',
     polishEngine: 'claudeCode',
     aiForStyle: { code: false, chat: true, email: true, neutral: true },
@@ -65,13 +67,13 @@ function baseSettings(): Settings {
     smartSpacing: true,
     keepClipboard: true,
     spokenCommands: true,
-    localURL: 'http://127.0.0.1:8179/v1/chat/completions',
-    localModel: 'local',
+    localURL: 'http://127.0.0.1:11434/v1/chat/completions',
+    localModel: '',
     polishForStyle: { email: true },
     autoLearn: true,
     idlePill: true,
     autoReview: true,
-    seededDefaults: 2,
+    seededDefaults: 3,
     interfaceLanguage: 'system',
   };
 }
@@ -80,7 +82,7 @@ export function system(platform: 'macos' | 'windows', glass: boolean): SystemInf
   const mac = platform === 'macos';
   return {
     platform,
-    osVersion: mac ? 'macOS 26.1' : 'Windows 11 24H2',
+    osVersion: mac ? 'macOS 27.3' : 'Windows 11 (26200)',
     version: '2.1.0',
     locale: 'fr-FR',
     glass: mac && glass,
@@ -189,10 +191,10 @@ function courantReview(now: Date): ReviewState {
     lastSummary: '3 appris automatiquement, 2 à valider.',
     items: [
       { id: id('R'), kind: 'correction', from: 'Grafanna', to: 'Grafana', reason: 'Vu dans deux dictées sur les tableaux de bord.', example: 'ouvre le tableau Grafanna de la prod', confidence: 'moyenne', status: 'proposée', date: ago(now, 60 * 7) },
-      { id: id('R'), kind: 'mot', from: null, to: 'Datadog', reason: 'Nom de service cité trois fois.', example: 'les alertes Datadog de cette nuit', confidence: 'moyenne', status: 'proposée', date: ago(now, 60 * 7) },
-      { id: id('R'), kind: 'correction', from: 'Cubernetes', to: 'Kubernetes', reason: 'Vu 4 fois.', example: null, confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 7) },
-      { id: id('R'), kind: 'mot', from: null, to: 'Sentry', reason: 'Vu 3 fois.', example: null, confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 31) },
-      { id: id('R'), kind: 'correction', from: 'Stripes', to: 'Stripe', reason: 'Vu 2 fois.', example: null, confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 55) },
+      { id: id('R'), kind: 'mot', to: 'Datadog', reason: 'Nom de service cité trois fois.', example: 'les alertes Datadog de cette nuit', confidence: 'moyenne', status: 'proposée', date: ago(now, 60 * 7) },
+      { id: id('R'), kind: 'correction', from: 'Cubernetes', to: 'Kubernetes', reason: 'Vu 4 fois.', confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 7) },
+      { id: id('R'), kind: 'mot', to: 'Sentry', reason: 'Vu 3 fois.', confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 31) },
+      { id: id('R'), kind: 'correction', from: 'Stripes', to: 'Stripe', reason: 'Vu 2 fois.', confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 55) },
     ],
   };
 }
@@ -233,7 +235,7 @@ function extremeSettings(): Settings {
     { id: id('F'), from: 'IQ', to: 'Haiku', learned: true, source: 'revue' },
     { id: id('F'), from: 'a', to: 'Donaudampfschifffahrtsgesellschaftskapitänsmützenabzeichen', learned: true, source: 'historique' },
     { id: id('F'), from: 'Post grès', to: 'Postgres' },
-    ...Array.from({ length: 200 }, (_, i): WordFix => ({ id: id('F'), from: `faute${i + 1}`, to: `Correct${i + 1}`, learned: (i + 1) % 2 === 0, source: (i + 1) % 2 === 0 ? 'revue' : null })),
+    ...Array.from({ length: 200 }, (_, i): WordFix => ({ id: id('F'), from: `faute${i + 1}`, to: `Correct${i + 1}`, learned: (i + 1) % 2 === 0, source: (i + 1) % 2 === 0 ? 'revue' : undefined })),
   ];
   s.snippets = [
     { id: id('S'), trigger: 'mon adresse', text: '12 rue des Lilas, 33000 Bordeaux' },
@@ -253,12 +255,12 @@ function extremeReview(now: Date): ReviewState {
     lastSummary: '12 appris automatiquement, 7 à valider.',
     items: [
       ...Array.from({ length: 7 }, (_, i) => ({
-        id: id('R'), kind: i % 2 === 0 ? 'correction' : 'mot', from: i % 2 === 0 ? `Entendu de travers ${i}` : null, to: `NomPropre${i}`,
+        id: id('R'), kind: i % 2 === 0 ? 'correction' as const : 'mot' as const, from: i % 2 === 0 ? `Entendu de travers ${i}` : undefined, to: `NomPropre${i}`,
         reason: i === 0 ? "Une raison très longue donnée par le modèle, qui explique sur plusieurs lignes pourquoi ce nom lui semble mal transcrit dans au moins trois dictées récentes, exemples à l'appui." : 'Marque citée deux fois.',
-        example: `on teste Entendu de travers ${i} sur les fiches du catalogue`, confidence: i % 3 === 0 ? 'haute' : 'moyenne', status: 'proposée', date: ago(now, 60 * 5),
+        example: `on teste Entendu de travers ${i} sur les fiches du catalogue`, confidence: i % 3 === 0 ? 'haute' as const : 'moyenne' as const, status: 'proposée' as const, date: ago(now, 60 * 5),
       })),
       ...Array.from({ length: 60 }, (_, i) => ({
-        id: id('R'), kind: 'correction', from: `faute${i}`, to: `Correct${i}`, reason: `Vu ${i + 2} fois.`, example: null, confidence: 'haute', status: 'appliquée', date: ago(now, 60 * 24 * i),
+        id: id('R'), kind: 'correction' as const, from: `faute${i}`, to: `Correct${i}`, reason: `Vu ${i + 2} fois.`, confidence: 'haute' as const, status: 'appliquée' as const, date: ago(now, 60 * 24 * i),
       })),
     ],
   };
@@ -266,15 +268,15 @@ function extremeReview(now: Date): ReviewState {
 
 // ─── Assembly ───────────────────────────────────────────────────────────────────────────────────────────────
 
-function lifetime(items: HistoryEntry[], extra: Partial<LifetimeStats> = {}): LifetimeStats {
+function lifetime(items: HistoryEntry[], extra: Partial<Counters> = {}): Counters {
   const counted = items.filter((e) => !e.command && e.engine !== 'Annulée' && e.engine !== 'Retranscription');
   const words = counted.reduce((n, e) => n + (e.text.trim() ? e.text.trim().split(/\s+/u).length : 0), 0);
   const seconds = counted.reduce((n, e) => n + e.seconds, 0);
-  const since = counted.reduce<string | null>((min, e) => (min === null || e.date < min ? e.date : min), null);
+  const since = counted.map((e) => e.date).sort()[0];
   return { words, seconds, dictations: counted.length, since, ...extra };
 }
 
-export function todayOf(items: HistoryEntry[], now: Date): LifetimeStats {
+export function todayOf(items: HistoryEntry[], now: Date): Counters {
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   return lifetime(items.filter((e) => new Date(e.date).getTime() >= start));
 }
@@ -286,7 +288,7 @@ export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | '
   let settings: Settings;
   let history: HistoryEntry[];
   let review: ReviewState;
-  let total: LifetimeStats;
+  let total: Counters;
   switch (set) {
     case 'extreme':
       settings = extremeSettings();
@@ -297,8 +299,8 @@ export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | '
     case 'vide':
       settings = baseSettings();
       history = [];
-      review = { lastRun: null, lastSummary: null, items: [] };
-      total = { words: 0, seconds: 0, dictations: 0, since: null };
+      review = { items: [] };
+      total = { words: 0, seconds: 0, dictations: 0 };
       break;
     default:
       settings = courantSettings();
@@ -310,7 +312,6 @@ export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | '
   if (opts.platform === 'windows') settings.hotkey = 'ctrlWin';
   const granted = !opts.missing;
   return {
-    contract: 1,
     system: sys,
     status: {
       permissions: Object.fromEntries(sys.permissions.map((p) => [p, granted])),

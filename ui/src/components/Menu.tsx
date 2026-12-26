@@ -1,5 +1,5 @@
 /**
- * A small pull-down menu (the Swift app's `Menu`): a button that opens a list of actions. Keyboard: Enter, Space or
+ * A small pull-down menu: a button that opens a list of actions. Keyboard: Enter, Space or
  * ArrowDown opens it, arrows move, Escape closes and gives focus back to the button.
  */
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';

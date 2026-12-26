@@ -86,6 +86,17 @@ impl Transcriber {
         }
     }
 
+    /// Runs the model once on silence. After an installation, the system prepares the computations of the graphics card
+    /// the first time they run, which takes seconds: better now than in the first dictation.
+    pub fn rehearse(&self) {
+        let started = Instant::now();
+        let silence = vec![0.0; 2 * SAMPLE_RATE];
+        match self.transcribe(&silence, Hints::default()) {
+            Ok(_) => log::info!("speech model ready, tried in {:.2}s", started.elapsed().as_secs_f64()),
+            Err(error) => log::error!("the speech model does not work: {error}"),
+        }
+    }
+
     /// Frees the model when it has not been used for a while. Never waits for a computation.
     pub fn rest(&self) {
         self.free_after(KEPT_FOR);

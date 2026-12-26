@@ -1,66 +1,39 @@
-//! The dictation key: its values per system, and the state machine that turns dated keyboard events into actions
-//! (Swift `Hotkey` and `HotkeyMachine`). Key codes and masks of each system belong to the platform crate.
+//! The dictation key: which ones a system offers, and what pressing them means.
 
-use crate::lang::{Lang, Os};
-use crate::settings::string_enum;
+use serde::{Deserialize, Serialize};
 
-string_enum! {
-    /// Key held to dictate. macOS values are the Swift ones; `CtrlWin` (Ctrl+Windows, the Windows default) is new.
-    /// `RightControl` exists on both systems.
-    Hotkey { Fn = "fn", RightOption = "rightOption", RightCommand = "rightCommand", RightControl = "rightControl", CtrlWin = "ctrlWin" }
+/// The key held to dictate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Hotkey {
+    /// Fn, or Globe (Mac).
+    Fn,
+    RightOption,
+    RightCommand,
+    /// On both systems.
+    RightControl,
+    /// Ctrl and Windows held together (Windows).
+    CtrlWin,
 }
 
 impl Hotkey {
-    /// Default key of a system.
-    pub fn default_for(os: Os) -> Hotkey {
-        match os {
-            Os::MacOS => Hotkey::Fn,
-            Os::Windows => Hotkey::CtrlWin,
-            Os::Linux => Hotkey::RightControl,
+    /// The keys of this system, its default first.
+    pub fn available() -> &'static [Hotkey] {
+        if cfg!(target_os = "windows") {
+            &[Hotkey::CtrlWin, Hotkey::RightControl]
+        } else {
+            &[Hotkey::Fn, Hotkey::RightOption, Hotkey::RightCommand, Hotkey::RightControl]
         }
     }
 
-    /// Keys offered on a system, in menu order.
-    pub fn available(os: Os) -> &'static [Hotkey] {
-        match os {
-            Os::MacOS => &[Hotkey::Fn, Hotkey::RightOption, Hotkey::RightCommand, Hotkey::RightControl],
-            Os::Windows | Os::Linux => &[Hotkey::CtrlWin, Hotkey::RightControl],
-        }
-    }
-
-    pub fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Hotkey::Fn => "Fn (Globe)",
-            Hotkey::RightOption => lang.pick("Option droite", "Right Option"),
-            Hotkey::RightCommand => lang.pick("Commande droite", "Right Command"),
-            Hotkey::RightControl => lang.pick("Contrôle droite", "Right Control"),
-            Hotkey::CtrlWin => "Ctrl + Windows",
-        }
-    }
-
-    pub fn short(self, lang: Lang) -> &'static str {
-        match self {
-            Hotkey::Fn => "Fn",
-            Hotkey::RightOption => lang.pick("Option droite", "Right Option"),
-            Hotkey::RightCommand => lang.pick("Cmd droite", "Right Cmd"),
-            Hotkey::RightControl => lang.pick("Ctrl droite", "Right Ctrl"),
-            Hotkey::CtrlWin => "Ctrl + Win",
-        }
-    }
-
-    /// Name of the modifier that, held with the dictation key, switches to command mode: Ctrl on Mac (Option when
-    /// the key is right Control), Shift on Windows.
-    pub fn command_modifier_label(self, os: Os, lang: Lang) -> &'static str {
-        match os {
-            Os::MacOS if self == Hotkey::RightControl => "Option",
-            Os::MacOS => "Ctrl",
-            Os::Windows | Os::Linux => lang.pick("Maj", "Shift"),
-        }
+    /// This key, or the default one when it comes from the settings of another system.
+    pub fn on_this_system(self) -> Hotkey {
+        if Hotkey::available().contains(&self) { self } else { Hotkey::available()[0] }
     }
 }
 
 /// What the machine asks the app to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Begin { command: bool, hands_free: bool },
     End,
@@ -70,8 +43,8 @@ pub enum Action {
     PasteLast,
 }
 
-/// An ordinary key, as the machine needs to know it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// An ordinary key, as far as a dictation is concerned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Space,
     Escape,
@@ -79,171 +52,248 @@ pub enum Key {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// The dictation key goes down or up (`command`: the command-mode modifier is held).
+    /// The dictation key goes down or up. `command`: the modifier of the command mode is held.
     Hotkey { down: bool, command: bool },
-    /// Another modifier changed while the key is held.
+    /// Another modifier changed.
     Modifier { command: bool },
-    /// An ordinary key goes down (`session_active`: a dictation is running or being processed in the app).
-    Key { key: Key, session_active: bool },
+    /// An ordinary key goes down. `busy`: a dictation is running, or being written.
+    Key { key: Key, busy: bool },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Output {
-    pub actions: Vec<Action>,
+    pub action: Option<Action>,
     /// The event must not reach the app in front.
     pub swallow: bool,
 }
 
 impl Output {
-    pub fn new(actions: Vec<Action>, swallow: bool) -> Output {
-        Output { actions, swallow }
+    fn act(action: Action) -> Output {
+        Output { action: Some(action), swallow: false }
+    }
+
+    fn take(action: Action) -> Output {
+        Output { action: Some(action), swallow: true }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
     Idle,
     Holding { since: f64 },
     HandsFree,
 }
 
-/// The dictation key as a pure state machine: dated keyboard events in, actions out. It reads neither the clock nor
-/// the keyboard. Hold: dictate, release: insert. Double tap, or key + Space: hands-free (one press to finish).
-/// Key + command modifier: command mode. Escape: cancel; paste-last shortcut: paste the last dictation again.
-#[derive(Debug, Clone, PartialEq)]
+/// Turns dated keyboard events into actions. Hold: dictate, release: insert. Two taps, or the key and Space:
+/// hands-free, and one press to finish. The key and a modifier: command mode. Escape: cancel.
+#[derive(Clone, Debug)]
 pub struct HotkeyMachine {
     state: State,
     key_is_down: bool,
-    last_tap_up: f64,
+    last_tap: f64,
     ignore_next_up: bool,
 }
 
 impl Default for HotkeyMachine {
-    fn default() -> Self {
-        HotkeyMachine::new()
+    fn default() -> HotkeyMachine {
+        HotkeyMachine { state: State::Idle, key_is_down: false, last_tap: f64::NEG_INFINITY, ignore_next_up: false }
     }
 }
 
 impl HotkeyMachine {
-    /// Time during which another key makes the dictation key a plain modifier.
-    pub const MODIFIER_WINDOW: f64 = 1.0;
-    /// Below this, a press is a "tap": it dictates nothing, and two close taps start hands-free.
-    pub const TAP_DURATION: f64 = 0.3;
-    pub const DOUBLE_TAP_WINDOW: f64 = 0.4;
-
-    pub fn new() -> HotkeyMachine {
-        HotkeyMachine { state: State::Idle, key_is_down: false, last_tap_up: f64::NEG_INFINITY, ignore_next_up: false }
-    }
+    /// Another key pressed this soon: the dictation key was used as a modifier (Fn and an arrow).
+    const MODIFIER_WINDOW: f64 = 1.0;
+    /// A press shorter than this dictates nothing. Two of them this close start hands-free.
+    const TAP: f64 = 0.3;
+    const DOUBLE_TAP: f64 = 0.4;
 
     pub fn handle(&mut self, event: Event, now: f64) -> Output {
-        let mut out = Output::default();
         match event {
-            Event::Hotkey { down, command } => {
-                if down && !self.key_is_down {
-                    self.key_is_down = true;
-                    self.hotkey_down(command, now, &mut out);
-                } else if !down && self.key_is_down {
-                    self.key_is_down = false;
-                    self.hotkey_up(now, &mut out);
-                }
+            Event::Hotkey { down: true, command } if !self.key_is_down => {
+                self.key_is_down = true;
+                self.pressed(command, now)
             }
-            Event::Modifier { command } => {
-                if matches!(self.state, State::Holding { .. }) && command {
-                    out.actions.push(Action::SwitchToCommand);
-                }
+            Event::Hotkey { down: false, .. } if self.key_is_down => {
+                self.key_is_down = false;
+                self.released(now)
             }
-            Event::Key { key, session_active } => match self.state {
-                State::Idle => {
-                    if key == Key::PasteLast {
-                        out = Output::new(vec![Action::PasteLast], true);
-                    } else if key == Key::Escape && session_active {
-                        // Escape while processing.
-                        out = Output::new(vec![Action::Cancel { silent: false }], true);
-                    }
-                }
-                State::Holding { since } => {
-                    if key == Key::Space {
-                        // Space: hands-free.
-                        self.state = State::HandsFree;
-                        self.ignore_next_up = true;
-                        out = Output::new(vec![Action::LockHandsFree], true);
-                    } else if key == Key::Escape {
-                        self.state = State::Idle;
-                        self.ignore_next_up = true;
-                        out = Output::new(vec![Action::Cancel { silent: false }], true);
-                    } else if now - since < Self::MODIFIER_WINDOW {
-                        // Another key in the first second: the dictation key is used as a modifier (Fn+arrow…), this
-                        // is not a dictation. Later, it is a key hit by mistake while speaking: the dictation goes on.
-                        self.state = State::Idle;
-                        self.ignore_next_up = true;
-                        out.actions.push(Action::Cancel { silent: true });
-                    }
-                }
-                State::HandsFree => {
-                    if key == Key::Escape {
-                        self.state = State::Idle;
-                        out = Output::new(vec![Action::Cancel { silent: false }], true);
-                    }
-                }
-            },
+            Event::Modifier { command: true } if matches!(self.state, State::Holding { .. }) => Output::act(Action::SwitchToCommand),
+            Event::Key { key, busy } => self.typed(key, busy, now),
+            _ => Output::default(),
         }
-        out
     }
 
-    fn hotkey_down(&mut self, command: bool, now: f64, out: &mut Output) {
+    fn pressed(&mut self, command: bool, now: f64) -> Output {
         match self.state {
             State::Idle => {
-                if now - self.last_tap_up < Self::DOUBLE_TAP_WINDOW {
-                    self.state = State::HandsFree;
-                    self.ignore_next_up = true;
-                    self.last_tap_up = f64::NEG_INFINITY;
-                    out.actions.push(Action::Begin { command, hands_free: true });
-                } else {
-                    self.state = State::Holding { since: now };
-                    self.ignore_next_up = false;
-                    out.actions.push(Action::Begin { command, hands_free: false });
-                }
+                let hands_free = now - self.last_tap < Self::DOUBLE_TAP;
+                self.last_tap = f64::NEG_INFINITY;
+                self.ignore_next_up = hands_free;
+                self.state = if hands_free { State::HandsFree } else { State::Holding { since: now } };
+                Output::act(Action::Begin { command, hands_free })
             }
             State::HandsFree => {
-                self.state = State::Idle;
-                self.ignore_next_up = true;
-                out.actions.push(Action::End);
+                self.leave();
+                Output::act(Action::End)
             }
-            State::Holding { .. } => {}
+            State::Holding { .. } => Output::default(),
         }
     }
 
-    fn hotkey_up(&mut self, now: f64, out: &mut Output) {
-        if self.ignore_next_up {
-            self.ignore_next_up = false;
-            return;
+    fn released(&mut self, now: f64) -> Output {
+        if std::mem::take(&mut self.ignore_next_up) {
+            return Output::default();
         }
-        let State::Holding { since } = self.state else { return };
+        let State::Holding { since } = self.state else { return Output::default() };
         self.state = State::Idle;
-        if now - since < Self::TAP_DURATION {
-            self.last_tap_up = now;
-            out.actions.push(Action::Cancel { silent: true });
-        } else {
-            out.actions.push(Action::End);
+        if now - since >= Self::TAP {
+            return Output::act(Action::End);
+        }
+        self.last_tap = now;
+        Output::act(Action::Cancel { silent: true })
+    }
+
+    fn typed(&mut self, key: Key, busy: bool, now: f64) -> Output {
+        match (self.state, key) {
+            (State::Idle, Key::PasteLast) => Output::take(Action::PasteLast),
+            (State::Idle, Key::Escape) if busy => Output::take(Action::Cancel { silent: false }),
+            (State::Holding { .. }, Key::Space) => {
+                self.state = State::HandsFree;
+                self.ignore_next_up = true;
+                Output::take(Action::LockHandsFree)
+            }
+            (State::Holding { .. } | State::HandsFree, Key::Escape) => {
+                self.leave();
+                Output::take(Action::Cancel { silent: false })
+            }
+            // Later than that, it is a key hit by mistake while speaking.
+            (State::Holding { since }, _) if now - since < Self::MODIFIER_WINDOW => {
+                self.leave();
+                Output::act(Action::Cancel { silent: true })
+            }
+            _ => Output::default(),
         }
     }
 
-    /// Hands-free dictation started otherwise than by the key (click on the pill): a press of the key will end it.
+    /// Back to rest. If the key is held, its release means nothing.
+    fn leave(&mut self) {
+        self.state = State::Idle;
+        self.ignore_next_up = self.key_is_down;
+    }
+
+    /// A dictation started by a click: a press of the key will end it.
     pub fn enter_hands_free(&mut self) {
         self.state = State::HandsFree;
         self.ignore_next_up = false;
     }
 
-    /// Reset when the app ends a dictation by itself (maximum duration, error, click on the pill).
+    /// The app ended the dictation by itself.
     pub fn reset(&mut self) {
-        self.state = State::Idle;
-        self.ignore_next_up = self.key_is_down;
+        self.leave();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOWN: Event = Event::Hotkey { down: true, command: false };
+    const UP: Event = Event::Hotkey { down: false, command: false };
+
+    fn key(key: Key) -> Event {
+        Event::Key { key, busy: true }
     }
 
-    /// The dictation key was changed in the settings.
-    pub fn forget(&mut self) {
-        *self = HotkeyMachine::new();
+    fn begin(command: bool, hands_free: bool) -> Output {
+        Output::act(Action::Begin { command, hands_free })
+    }
+
+    /// Plays events and checks what each one gives.
+    fn play(machine: &mut HotkeyMachine, script: &[(f64, Event, Output)]) {
+        for (at, event, expected) in script {
+            assert_eq!(machine.handle(*event, *at), *expected, "{event:?} at {at}");
+        }
+    }
+
+    #[test]
+    fn hold_to_dictate_and_release_to_insert() {
+        play(&mut HotkeyMachine::default(), &[(10.0, DOWN, begin(false, false)), (10.1, DOWN, Output::default()), (12.0, UP, Output::act(Action::End))]);
+    }
+
+    #[test]
+    fn two_taps_dictate_hands_free_until_the_next_press() {
+        play(
+            &mut HotkeyMachine::default(),
+            &[
+                (0.0, DOWN, begin(false, false)),
+                (0.2, UP, Output::act(Action::Cancel { silent: true })),
+                (0.5, DOWN, begin(false, true)),
+                (0.6, UP, Output::default()),
+                (30.0, key(Key::Other), Output::default()),
+                (60.0, DOWN, Output::act(Action::End)),
+                (60.2, UP, Output::default()),
+                (61.0, DOWN, begin(false, false)),
+            ],
+        );
+        let slow = &[(0.0, DOWN, begin(false, false)), (0.2, UP, Output::act(Action::Cancel { silent: true })), (1.0, DOWN, begin(false, false))];
+        play(&mut HotkeyMachine::default(), slow);
+    }
+
+    #[test]
+    fn a_modifier_means_command_mode() {
+        play(&mut HotkeyMachine::default(), &[(0.0, Event::Hotkey { down: true, command: true }, begin(true, false))]);
+        play(&mut HotkeyMachine::default(), &[(0.0, DOWN, begin(false, false)), (0.5, Event::Modifier { command: true }, Output::act(Action::SwitchToCommand))]);
+        play(&mut HotkeyMachine::default(), &[(0.0, Event::Modifier { command: true }, Output::default())]);
+    }
+
+    #[test]
+    fn the_dictation_key_still_works_as_a_modifier() {
+        let arrow = &[(0.0, DOWN, begin(false, false)), (0.4, key(Key::Other), Output::act(Action::Cancel { silent: true })), (0.6, UP, Output::default())];
+        play(&mut HotkeyMachine::default(), arrow);
+        // After a second of speech, a key hit by mistake changes nothing.
+        let brushed = &[(0.0, DOWN, begin(false, false)), (1.5, key(Key::Other), Output::default()), (240.0, UP, Output::act(Action::End))];
+        play(&mut HotkeyMachine::default(), brushed);
+    }
+
+    #[test]
+    fn space_locks_and_escape_cancels() {
+        play(
+            &mut HotkeyMachine::default(),
+            &[
+                (0.0, DOWN, begin(false, false)),
+                (0.5, key(Key::Space), Output::take(Action::LockHandsFree)),
+                (1.0, UP, Output::default()),
+                (5.0, key(Key::Escape), Output::take(Action::Cancel { silent: false })),
+                (6.0, DOWN, begin(false, false)),
+                (8.0, key(Key::Escape), Output::take(Action::Cancel { silent: false })),
+                (8.5, UP, Output::default()),
+            ],
+        );
+    }
+
+    #[test]
+    fn at_rest_only_the_keys_of_plume_are_taken() {
+        let mut machine = HotkeyMachine::default();
+        let at_rest = |key: Key| Event::Key { key, busy: false };
+        play(
+            &mut machine,
+            &[
+                (0.0, key(Key::Escape), Output::take(Action::Cancel { silent: false })),
+                (0.0, at_rest(Key::Escape), Output::default()),
+                (0.0, at_rest(Key::PasteLast), Output::take(Action::PasteLast)),
+                (0.0, at_rest(Key::Other), Output::default()),
+            ],
+        );
+    }
+
+    #[test]
+    fn the_app_can_start_and_stop_a_dictation_itself() {
+        let mut machine = HotkeyMachine::default();
+        machine.enter_hands_free();
+        play(&mut machine, &[(5.0, DOWN, Output::act(Action::End)), (5.1, UP, Output::default()), (7.0, DOWN, begin(false, false))]);
+        machine.reset();
+        play(&mut machine, &[(1300.0, UP, Output::default()), (1310.0, DOWN, begin(false, false))]);
     }
 }

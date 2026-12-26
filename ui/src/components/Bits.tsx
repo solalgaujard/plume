@@ -1,4 +1,4 @@
-import type { KeyToken, Platform } from '../backend/contract';
+import type { KeyToken, SystemInfo } from '../backend/contract';
 import { useI18n, type I18n, type MessageKey } from '../i18n';
 
 /** State tag, in text: « Annulée », « Commande », « IA écartée ». */
@@ -43,6 +43,6 @@ export function StatusDot({ state, size = 8 }: { state: 'on' | 'ring' | 'off' | 
 }
 
 /** « ce Mac » / « ce PC ». */
-export function deviceName(platform: Platform, i18n: I18n): string {
+export function deviceName(platform: SystemInfo['platform'], i18n: I18n): string {
   return i18n.t(platform === 'macos' ? 'device.macos' : 'device.windows');
 }

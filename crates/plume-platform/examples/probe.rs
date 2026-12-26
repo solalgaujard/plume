@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use plume_core::hotkey::{Hotkey, Key};
 use plume_platform::*;
 
 fn main() {

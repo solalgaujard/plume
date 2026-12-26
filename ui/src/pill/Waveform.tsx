@@ -13,7 +13,7 @@ export interface LevelSource {
   subscribe(cb: (levels: readonly number[]) => void): () => void;
 }
 
-/** Levels of the last 22 samples, lightly smoothed so the wave does not tremble (OverlayModel.push). */
+/** Levels of the last 22 samples, lightly smoothed so that the wave does not tremble. */
 export class LiveLevels implements LevelSource {
   private values = new Array<number>(BAR_COUNT).fill(0);
   private subs = new Set<(l: readonly number[]) => void>();

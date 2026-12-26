@@ -104,7 +104,7 @@ impl Recorder {
     }
 
     /// Stops, once all the sound caught so far has been delivered. Returns the seconds the microphone lost.
-    pub fn stop(self) -> f64 {
+    pub fn stop(&self) -> f64 {
         let _ = self.stop.send(());
         self.finished.recv_timeout(Duration::from_secs(2)).unwrap_or(0.0)
     }

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plume_core::lang::{Lang, Os};
+use plume_core::Lang;
 use plume_core::settings::{Engine, Settings, Style, AUTO};
 use plume_engine::audio::{load_wav_16k, Recorder};
 use plume_engine::cleanup::LlmSource;
@@ -108,7 +108,7 @@ fn dictate(folder: &str, files: &[&String], language: String, vocabulary: Vec<St
     transcriber.use_model(ModelStore::new(folder).installed(model).ok_or("no model in this folder: plume-cli fetch")?);
     transcriber.prepare();
     // The local rules only: they give the same text every time.
-    let settings = Settings { engine: Engine::Off, polish_engine: Engine::Off, language, vocabulary, ..Settings::defaults_for(Os::current()) };
+    let settings = Arc::new(Settings { engine: Engine::Off, polish_engine: Engine::Off, language, vocabulary, ..Settings::default() });
     let (mut audio, mut waited, mut failed) = (0.0, 0.0, false);
     for file in files {
         let samples = load_wav_16k(Path::new(file))?;
@@ -117,7 +117,6 @@ fn dictate(folder: &str, files: &[&String], language: String, vocabulary: Vec<St
             style: Style::Neutral,
             app_name: "plume-cli".into(),
             app_id: String::new(),
-            command: false,
             window_title: String::new(),
             sid: "cli".into(),
             interface: Lang::En,
@@ -127,7 +126,8 @@ fn dictate(folder: &str, files: &[&String], language: String, vocabulary: Vec<St
         for block in samples.chunks(plume_speech::SAMPLE_RATE / 100) {
             session.append(block);
         }
-        let result = session.finish("");
+        session.close();
+        let result = session.result("");
         audio += result.seconds;
         waited += result.transcription_wait;
         failed |= result.failed;

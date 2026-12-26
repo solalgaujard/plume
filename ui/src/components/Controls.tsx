@@ -1,7 +1,4 @@
-/**
- * Form controls drawn for Plume, after the native controls the Swift app showed (measured on its screenshots):
- * switch, segmented control, pop-up menu, search capsule, text fields.
- */
+/** Form controls, drawn after those of macOS: switch, segmented control, pop-up menu, search capsule, text fields. */
 import { forwardRef, useId, useLayoutEffect, useRef, type InputHTMLAttributes, type KeyboardEvent, type TextareaHTMLAttributes } from 'react';
 import { useI18n } from '../i18n';
 import { Icon } from './Icon';
@@ -29,8 +26,8 @@ export interface Option<T extends string> {
 }
 
 /**
- * Segmented control: a radio group, moved with the arrow keys. `width` is the frame the Swift app gave it; AppKit
- * draws the control 8 points inside it on each side (measured), so it is drawn the same way here.
+ * Segmented control: a radio group, moved with the arrow keys. As in AppKit, it is drawn 8 points inside `width` on each
+ * side.
  */
 export function Segmented<T extends string>({ value, options, onChange, label, width }: { value: T; options: Option<T>[]; onChange: (v: T) => void; label: string; width?: number }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);

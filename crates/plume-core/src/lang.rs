@@ -1,9 +1,8 @@
-//! Language of what the user reads, and the operating system Plume runs on.
+//! The languages: of what the user reads, and of what the user says.
 
-/// Language of the labels and messages shown to the user (the Swift app was French only).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// The languages of the interface, and of the prompts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
-    #[default]
     Fr,
     En,
 }
@@ -23,41 +22,11 @@ impl Lang {
         }
     }
 
-    /// Picks one of `fr`/`en` from a BCP 47 locale (`"fr-FR"` → French; anything else → English).
-    pub fn from_locale(locale: &str) -> Lang {
-        if locale.to_ascii_lowercase().starts_with("fr") {
-            Lang::Fr
-        } else {
-            Lang::En
-        }
-    }
-
     /// Picks the French or the English string.
     pub fn pick<'a>(self, fr: &'a str, en: &'a str) -> &'a str {
         match self {
             Lang::Fr => fr,
             Lang::En => en,
-        }
-    }
-}
-
-/// Operating system, for the values that differ between systems (hotkeys, app identifiers).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Os {
-    MacOS,
-    Windows,
-    Linux,
-}
-
-impl Os {
-    /// The system this crate was compiled for (a compile-time constant, not a system call).
-    pub const fn current() -> Os {
-        if cfg!(target_os = "macos") {
-            Os::MacOS
-        } else if cfg!(target_os = "windows") {
-            Os::Windows
-        } else {
-            Os::Linux
         }
     }
 }
@@ -69,4 +38,24 @@ const EUROPEAN: [&str; 25] = [
 
 pub fn is_european(code: &str) -> bool {
     EUROPEAN.contains(&code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn french_is_told_from_the_others() {
+        for text in ["Salut Marc, est-ce que tu peux m'envoyer le devis lundi ?", "Ok, c'est parti."] {
+            assert_eq!(Lang::of_text(text), Lang::Fr, "{text}");
+        }
+        for text in [
+            "Hi Marc, can you send me the quote on Monday?",
+            "Kannst du mir das Angebot am Montag schicken?",
+            "Hola, ¿me puedes mandar el presupuesto que pedí la semana pasada?",
+            "Ciao, mi mandi il preventivo che ti ho chiesto?",
+        ] {
+            assert_eq!(Lang::of_text(text), Lang::En, "{text}");
+        }
+    }
 }

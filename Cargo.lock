@@ -2996,7 +2996,9 @@ dependencies = [
 name = "plume-core"
 version = "2.0.2"
 dependencies = [
+ "chrono",
  "fancy-regex",
+ "log",
  "serde",
  "serde_json",
  "unicode-normalization",
@@ -3008,6 +3010,7 @@ dependencies = [
 name = "plume-engine"
 version = "2.0.2"
 dependencies = [
+ "chrono",
  "cpal",
  "hound",
  "log",
@@ -3018,6 +3021,7 @@ dependencies = [
  "sha2 0.10.9",
  "thiserror 2.0.21",
  "ureq",
+ "uuid",
 ]
 
 [[package]]
@@ -3032,6 +3036,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "plume-core",
  "windows",
 ]
 

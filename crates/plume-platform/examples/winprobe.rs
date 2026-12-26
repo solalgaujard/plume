@@ -24,6 +24,7 @@ fn main() {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use plume_core::hotkey::Hotkey;
     use plume_platform::*;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_LCONTROL, VK_LWIN,

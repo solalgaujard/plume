@@ -1,19 +1,13 @@
-/**
- * Presentation logic of dictations (History.swift, Formats.swift: HistoryQuery, HistoryDay, HistoryLayout).
- * What the engine knows (today's figures, lifetime counters) is not recomputed here.
- */
+/** How dictations are searched, grouped and shown. */
 import type { HistoryEntry } from '../backend/contract';
 import { folded, startOfDay } from './formats';
-
-export const CANCELLED_ENGINE = 'Annulée';
-export const RETRANSCRIPTION_ENGINE = 'Retranscription';
 
 export type Kind = 'dictation' | 'command' | 'cancelled' | 'retranscription';
 
 export function kind(e: HistoryEntry): Kind {
   if (e.command) return 'command';
-  if (e.engine === CANCELLED_ENGINE) return 'cancelled';
-  if (e.engine === RETRANSCRIPTION_ENGINE) return 'retranscription';
+  if (e.engine === 'Annulée') return 'cancelled';
+  if (e.engine === 'Retranscription') return 'retranscription';
   return 'dictation';
 }
 

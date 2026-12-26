@@ -1,7 +1,7 @@
 /*
  * The window: the glass sidebar on the left, the notebook page on the right.
  * macOS: the title bar is merged into the window. The top 32 points are a drag strip that holds the three window
- *   buttons above the sidebar panel; the panel is inset 8 points from the other edges (measured on the Swift app).
+ *   buttons above the sidebar panel; the panel is inset 8 points from the other edges.
  * Windows: the system title bar stays above; the panel is inset 8 points on every side.
  * With `data-glass="true"` the panel area stays transparent (the engine puts a system glass panel behind it) and
  * the page paints its paper around it; without glass the panel paints an opaque surface barely different from the page.

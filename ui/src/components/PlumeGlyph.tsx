@@ -1,6 +1,5 @@
 /**
- * The Plume mark drawn in code, same geometry as the icon (PlumeGlyph.swift, scripts/logo/plume_logo.py), 7-barb
- * version for small sizes. Almond: two circles of radius R, each through the other's centre; barbs are capsules at
+ * The Plume mark drawn in code, with the geometry of the icon in its 7-barb version, for small sizes. Almond: two circles of radius R, each through the other's centre; barbs are capsules at
  * 32°, tip tangent to the almond, gap t/φ; quill below; the dot is the saffron witness.
  */
 type Pt = [number, number];

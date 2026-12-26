@@ -73,15 +73,7 @@ describe('settings helpers', () => {
 });
 
 describe('mock data', () => {
-  it('keeps the JSON keys of the Swift files', () => {
-    const st = makeState('courant', { now: new Date(), platform: 'macos', glass: false, missing: false });
-    expect(Object.keys(st.settings)).toEqual(expect.arrayContaining(['hotkey', 'appearance', 'language', 'engine', 'polishEngine', 'aiForStyle', 'vocabulary', 'fixes', 'snippets', 'appRules', 'sounds', 'duckVolume', 'smartSpacing', 'keepClipboard', 'spokenCommands', 'localURL', 'localModel', 'polishForStyle', 'autoLearn', 'idlePill', 'autoReview', 'seededDefaults']));
-    expect(Object.keys(st.history[0]!)).toEqual(expect.arrayContaining(['id', 'date', 'app', 'raw', 'text', 'seconds', 'latency', 'engine', 'command']));
-    expect(st.history[0]!.date).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
-    expect(st.history[0]!.id).toMatch(/^[0-9A-F-]{36}$/);
-  });
-
-  it('has the extreme cases the brief asks for', () => {
+  it('has what breaks a layout', () => {
     const st = makeState('extreme', { now: new Date(), platform: 'macos', glass: false, missing: false });
     const longest = Math.max(...st.history.map((h) => h.text.split(/\s+/).length));
     expect(longest).toBeGreaterThanOrEqual(2800);

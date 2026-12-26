@@ -1,3 +1,7 @@
 # The oldest macOS Plume runs on, for the Rust and the C++ parts alike.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+
+# Windows: the C runtime is inside the app, so that the installer does not depend on the Visual C++ redistributable.
+[target.'cfg(target_os = "windows")']
+rustflags = ["-C", "target-feature=+crt-static"]

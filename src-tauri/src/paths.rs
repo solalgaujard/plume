@@ -1,4 +1,4 @@
-//! Where Plume keeps its files on each system.
+//! Where Plume keeps its files.
 
 use std::path::PathBuf;
 
@@ -8,27 +8,22 @@ pub struct Paths {
     pub logs: PathBuf,
 }
 
-fn home() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_default()
-}
-
-/// `PLUME_DATA_DIR` moves everything into one folder: for tests and for running a second copy.
-pub fn resolve() -> Paths {
-    if let Some(dir) = std::env::var_os("PLUME_DATA_DIR").map(PathBuf::from) {
-        return Paths { logs: dir.join("logs"), data: dir };
-    }
-    if cfg!(target_os = "macos") {
-        let library = home().join("Library");
-        Paths {
-            data: library.join("Application Support").join("Plume"),
-            logs: library.join("Logs").join("Plume"),
+impl Paths {
+    /// The folder of the system for each. `PLUME_DATA_DIR` puts everything in one folder: tests, a second Plume.
+    pub fn of_this_system() -> Paths {
+        let var = |name| std::env::var_os(name).map(PathBuf::from).unwrap_or_default();
+        if let Some(dir) = std::env::var_os("PLUME_DATA_DIR").map(PathBuf::from) {
+            Paths { logs: dir.join("logs"), data: dir }
+        } else if cfg!(windows) {
+            Paths { data: var("APPDATA").join("Plume"), logs: var("LOCALAPPDATA").join("Plume").join("logs") }
+        } else {
+            let library = var("HOME").join("Library");
+            Paths { data: library.join("Application Support/Plume"), logs: library.join("Logs/Plume") }
         }
-    } else if cfg!(windows) {
-        let roaming = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Roaming"));
-        let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home().join("AppData").join("Local"));
-        Paths { data: roaming.join("Plume"), logs: local.join("Plume").join("logs") }
-    } else {
-        let base = home().join(".local").join("share").join("plume");
-        Paths { logs: base.join("logs"), data: base }
+    }
+
+    /// An empty folder to run Claude Code from, so that it loads no project.
+    pub fn neutral(&self) -> PathBuf {
+        self.data.join("claude-neutre")
     }
 }

@@ -1,267 +1,153 @@
-//! The daily review, as logic: what it keeps, how it reads Claude's reply and what it decides (Swift `Review`).
-//! The model proposes; the code decides. The call to Claude and the published state belong to the engine.
+//! The daily review of the dictionary, as logic. The model proposes, this code decides: what is certain and seen in a
+//! real dictation applies by itself, the rest waits for a click.
 
 use std::collections::HashSet;
 
-use serde_json::{Map, Value};
+use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use uuid::Uuid;
 
-use crate::date::Timestamp;
 use crate::history::HistoryEntry;
-use crate::json::{self, JsonStyle};
-use crate::learner;
+use crate::learner::{is_name_like, similarity};
 use crate::re;
 use crate::settings::Settings;
-use crate::unicode as u;
 
-/// One suggestion of the review (`revue.json` → `items[]`). Values of `kind`, `confidence` and `status` are the
-/// French strings of the file: "mot" or "correction"; "haute", "moyenne"; "appliquée", "proposée", "refusée",
-/// "annulée".
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    #[serde(rename = "appliquée")]
+    Applied,
+    #[serde(rename = "proposée")]
+    Proposed,
+    #[serde(rename = "refusée")]
+    Refused,
+    #[serde(rename = "annulée")]
+    Undone,
+}
+
+/// A word to know (`from` is empty) or a correction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suggestion {
     pub id: Uuid,
+    /// "mot" or "correction".
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     pub to: String,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub example: Option<String>,
+    /// "haute" or "moyenne".
     pub confidence: String,
-    pub status: String,
-    pub date: Timestamp,
+    pub status: Status,
+    pub date: DateTime<Utc>,
 }
 
 impl Suggestion {
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("id".into(), Value::String(json::uuid_string(&self.id)));
-        m.insert("kind".into(), Value::String(self.kind.clone()));
-        if let Some(f) = &self.from {
-            m.insert("from".into(), Value::String(f.clone()));
-        }
-        m.insert("to".into(), Value::String(self.to.clone()));
-        m.insert("reason".into(), Value::String(self.reason.clone()));
-        if let Some(e) = &self.example {
-            m.insert("example".into(), Value::String(e.clone()));
-        }
-        m.insert("confidence".into(), Value::String(self.confidence.clone()));
-        m.insert("status".into(), Value::String(self.status.clone()));
-        m.insert("date".into(), json::date_value(self.date));
-        Value::Object(m)
-    }
-
-    /// Strict, like Swift's synthesized decoding.
-    pub fn from_json(v: &Value) -> Option<Suggestion> {
-        let m = v.as_object()?;
-        let s = |v: &Value| v.as_str().map(str::to_string);
-        Some(Suggestion {
-            id: json::get_uuid(m, "id")?,
-            kind: json::get_str(m, "kind")?,
-            from: json::opt(m, "from", s).ok()?,
-            to: json::get_str(m, "to")?,
-            reason: json::get_str(m, "reason")?,
-            example: json::opt(m, "example", s).ok()?,
-            confidence: json::get_str(m, "confidence")?,
-            status: json::get_str(m, "status")?,
-            date: json::get_date(m, "date")?,
-        })
+    /// What tells it from another, to remember a refusal.
+    fn key(from: &str, to: &str) -> String {
+        format!("{from}→{to}").to_lowercase()
     }
 }
 
 /// `revue.json`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct State {
-    pub last_run: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_summary: Option<String>,
+    /// Most recent first.
     pub items: Vec<Suggestion>,
 }
 
-impl State {
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        if let Some(t) = self.last_run {
-            m.insert("lastRun".into(), json::date_value(t));
-        }
-        if let Some(s) = &self.last_summary {
-            m.insert("lastSummary".into(), Value::String(s.clone()));
-        }
-        m.insert("items".into(), Value::Array(self.items.iter().map(Suggestion::to_json).collect()));
-        Value::Object(m)
-    }
-
-    /// `revue.json` (pretty; the Swift app did not sort its keys, this writes them sorted).
-    pub fn to_json_string(&self) -> String {
-        json::to_string(&self.to_json(), JsonStyle::PRETTY)
-    }
-
-    /// Strict, like Swift's synthesized decoding: `items` is required, every item must be readable.
-    pub fn from_json(v: &Value) -> Option<State> {
-        let m = v.as_object()?;
-        Some(State {
-            last_run: json::opt(m, "lastRun", |v| v.as_str().and_then(Timestamp::parse_iso8601)).ok()?,
-            last_summary: json::opt(m, "lastSummary", |v| v.as_str().map(str::to_string)).ok()?,
-            items: m.get("items")?.as_array()?.iter().map(Suggestion::from_json).collect::<Option<Vec<_>>>()?,
-        })
-    }
-
-    pub fn decode(data: &[u8]) -> Option<State> {
-        serde_json::from_slice::<Value>(data).ok().as_ref().and_then(State::from_json)
-    }
+/// What the model answers. The keys are those the prompt asks for.
+#[derive(Debug, Default, PartialEq)]
+pub struct Proposals {
+    words: Vec<Word>,
+    fixes: Vec<Fix>,
 }
 
-/// A word proposed by the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedWord {
-    pub word: String,
-    pub reason: String,
-    pub example: String,
-    pub confidence: String,
+#[derive(Debug, PartialEq, Deserialize)]
+struct Word {
+    mot: String,
+    #[serde(default)]
+    raison: String,
+    #[serde(default)]
+    exemple: String,
+    #[serde(default)]
+    confiance: String,
 }
 
-/// A correction proposed by the model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedFix {
-    pub from: String,
-    pub to: String,
-    pub reason: String,
-    pub example: String,
-    pub confidence: String,
+#[derive(Debug, PartialEq, Deserialize)]
+struct Fix {
+    entendu: String,
+    ecrit: String,
+    #[serde(default)]
+    raison: String,
+    #[serde(default)]
+    exemple: String,
+    #[serde(default)]
+    confiance: String,
 }
 
-/// What the model's reply proposes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Parsed {
-    pub words: Vec<ParsedWord>,
-    pub fixes: Vec<ParsedFix>,
+/// Reads the JSON between `<json>` and `</json>`, or the whole reply. An item that cannot be read is left out.
+pub fn parse(reply: &str) -> Option<Proposals> {
+    let body = reply.split_once("<json>").map_or(reply, |(_, rest)| rest.split_once("</json>").map_or(rest, |(body, _)| body));
+    let reply: Value = serde_json::from_str(body.trim()).ok()?;
+    fn list<T: DeserializeOwned>(items: &Value) -> Vec<T> {
+        items.as_array().into_iter().flatten().filter_map(|item| serde_json::from_value(item.clone()).ok()).collect()
+    }
+    reply.is_object().then(|| Proposals { words: list(&reply["mots"]), fixes: list(&reply["corrections"]) })
 }
 
 /// The most the review applies by itself at once.
-const MAX_AUTO: usize = 8;
+const MAX_APPLIED: usize = 8;
 
-/// Reads the model's reply: the JSON between `<json>` and `</json>` (or the whole reply).
-pub fn parse(reply: &str) -> Option<Parsed> {
-    let mut body = reply;
-    if let Some(a) = reply.find("<json>") {
-        let after = a + "<json>".len();
-        if let Some(b) = reply[after..].find("</json>") {
-            body = &reply[after..after + b];
-        }
-    }
-    let v: Value = serde_json::from_str(body.trim()).ok()?;
-    let obj = v.as_object()?;
-    // `as? [[String: Any]]`: the list is read only if every element is an object.
-    let objects = |key: &str| -> Vec<&Map<String, Value>> {
-        obj.get(key)
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().map(Value::as_object).collect::<Option<Vec<_>>>())
-            .unwrap_or_default()
+/// `past`: the suggestions of earlier reviews; one that was refused or undone does not come back.
+pub fn decide(proposals: &Proposals, history: &[HistoryEntry], settings: &Settings, past: &[Suggestion]) -> Vec<Suggestion> {
+    let refused: HashSet<String> = past
+        .iter()
+        .filter(|s| matches!(s.status, Status::Refused | Status::Undone))
+        .map(|s| Suggestion::key(s.from.as_deref().unwrap_or_default(), &s.to))
+        .collect();
+    let mut applied = 0;
+    let mut decided: Vec<Suggestion> = Vec::new();
+    let mut keep = |kind: &str, from: Option<&str>, to: &str, reason: &str, example: &str, confidence: &str, certain: bool| {
+        let certain = certain && confidence == "haute" && is_name_like(to) && applied < MAX_APPLIED;
+        applied += usize::from(certain);
+        decided.push(Suggestion {
+            id: Uuid::new_v4(),
+            kind: kind.into(),
+            from: from.map(str::to_string),
+            to: to.into(),
+            reason: reason.into(),
+            example: Some(example.into()),
+            confidence: if confidence == "haute" { "haute" } else { "moyenne" }.into(),
+            status: if certain { Status::Applied } else { Status::Proposed },
+            date: Utc::now(),
+        });
     };
-    let s = |m: &Map<String, Value>, k: &str| m.get(k).and_then(Value::as_str).map(str::to_string);
-    let mut p = Parsed::default();
-    for w in objects("mots") {
-        let Some(word) = s(w, "mot") else { continue };
-        p.words.push(ParsedWord {
-            word,
-            reason: s(w, "raison").unwrap_or_default(),
-            example: s(w, "exemple").unwrap_or_default(),
-            confidence: s(w, "confiance").unwrap_or_else(|| "moyenne".into()),
-        });
-    }
-    for f in objects("corrections") {
-        let (Some(from), Some(to)) = (s(f, "entendu"), s(f, "ecrit")) else { continue };
-        p.fixes.push(ParsedFix {
-            from,
-            to,
-            reason: s(f, "raison").unwrap_or_default(),
-            example: s(f, "exemple").unwrap_or_default(),
-            confidence: s(f, "confiance").unwrap_or_else(|| "moyenne".into()),
-        });
-    }
-    Some(p)
-}
-
-fn occurrences(term: &str, corpus: &[&str]) -> usize {
-    let pattern = format!(r"(?<![\p{{L}}\p{{N}}]){}(?![\p{{L}}\p{{N}}])", re::escape(term));
-    let Some(r) = re::cached(&pattern, true) else { return 0 };
-    corpus.iter().map(|t| re::find_all(&r, t).len()).sum()
-}
-
-fn looks_proper(s: &str) -> bool {
-    u::graphemes(s).any(|g| u::is_uppercase(g) || u::is_number(g))
-}
-
-/// Guards of the review: what applies by itself, what waits for a click, what is thrown away.
-/// `rejected` holds "from→to" (lower case) of refused corrections and "→word" of refused words.
-pub fn decide(p: &Parsed, history: &[HistoryEntry], settings: &Settings, rejected: &HashSet<String>) -> Vec<Suggestion> {
-    let raws: Vec<&str> = history.iter().map(|e| e.raw.as_str()).collect();
-    let texts: Vec<&str> = history.iter().flat_map(|e| [e.raw.as_str(), e.text.as_str()]).collect();
-    let vocab: HashSet<String> = settings.vocabulary.iter().map(|w| u::lowercased(w)).collect();
-    let known: HashSet<String> = settings.fixes.iter().map(|f| u::lowercased(&f.from)).collect();
-    let mut out: Vec<Suggestion> = vec![];
-    let mut auto = 0;
-    let now = Timestamp::now();
-
-    for f in &p.fixes {
-        let from = f.from.trim();
-        let to = f.to.trim();
-        if u::count(from) < 2
-            || u::count(to) < 2
-            || u::lowercased(from) == u::lowercased(to)
-            || known.contains(&u::lowercased(from))
-            || rejected.contains(&u::lowercased(&format!("{from}→{to}")))
-        {
+    for fix in &proposals.fixes {
+        let (from, to) = (fix.entendu.trim(), fix.ecrit.trim());
+        let known = settings.fixes.iter().any(|f| f.from.to_lowercase() == from.to_lowercase());
+        let seen: usize = history.iter().map(|entry| re::count_word(from, &entry.raw)).sum();
+        let same = from.to_lowercase() == to.to_lowercase();
+        if from.chars().count() < 2 || to.chars().count() < 2 || same || known || seen == 0 || refused.contains(&Suggestion::key(from, to)) {
             continue;
         }
-        let seen = occurrences(from, &raws);
-        if seen < 1 {
-            continue; // the model must rely on a real dictation
-        }
-        let sure = f.confidence == "haute"
-            && looks_proper(to)
-            && (learner::similarity(from, to) >= 0.3 || seen >= 2)
-            && auto < MAX_AUTO;
-        if sure {
-            auto += 1;
-        }
-        out.push(Suggestion {
-            id: Uuid::new_v4(),
-            kind: "correction".into(),
-            from: Some(from.to_string()),
-            to: to.to_string(),
-            reason: f.reason.clone(),
-            example: Some(f.example.clone()),
-            confidence: f.confidence.clone(),
-            status: if sure { "appliquée" } else { "proposée" }.into(),
-            date: now,
-        });
+        keep("correction", Some(from), to, &fix.raison, &fix.exemple, &fix.confiance, similarity(from, to) >= 0.3 || seen >= 2);
     }
-    for w in &p.words {
-        let word = w.word.trim();
-        if u::count(word) < 3
-            || vocab.contains(&u::lowercased(word))
-            || rejected.contains(&u::lowercased(&format!("→{word}")))
-            || out.iter().any(|s| s.to == word)
-        {
-            continue;
+    let corrected: Vec<&str> = proposals.fixes.iter().map(|fix| fix.ecrit.trim()).collect();
+    for word in &proposals.words {
+        let name = word.mot.trim();
+        let known = settings.vocabulary.iter().any(|w| w.to_lowercase() == name.to_lowercase()) || corrected.contains(&name);
+        let seen = history.iter().any(|entry| re::count_word(name, &entry.raw) + re::count_word(name, &entry.text) > 0);
+        if name.chars().count() >= 3 && !known && seen && !refused.contains(&Suggestion::key("", name)) {
+            keep("mot", None, name, &word.raison, &word.exemple, &word.confiance, true);
         }
-        if occurrences(word, &texts) < 1 {
-            continue;
-        }
-        // A vocabulary word only steers Whisper: low risk, it applies by itself if it looks like a name.
-        let sure = w.confidence == "haute" && looks_proper(word) && auto < MAX_AUTO;
-        if sure {
-            auto += 1;
-        }
-        out.push(Suggestion {
-            id: Uuid::new_v4(),
-            kind: "mot".into(),
-            from: None,
-            to: word.to_string(),
-            reason: w.reason.clone(),
-            example: Some(w.example.clone()),
-            confidence: w.confidence.clone(),
-            status: if sure { "appliquée" } else { "proposée" }.into(),
-            date: now,
-        });
     }
-    out
+    decided
 }

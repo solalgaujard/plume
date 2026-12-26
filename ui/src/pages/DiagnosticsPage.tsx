@@ -31,8 +31,8 @@ export function DiagnosticsPage() {
   const count = (prefix: string) => week.filter((e) => (e.ia ?? '').startsWith(prefix)).length;
   const lat = week.map((e) => e.latency).filter((l) => l > 0);
   const avg = lat.length ? lat.reduce((a, b) => a + b, 0) / lat.length : 0;
-  const errors = diag?.errors ?? [];
-  const realErrors = errors.filter((e) => e.level !== 'warning').length;
+  const problems = diag?.problems ?? [];
+  const errors = problems.filter((e) => e.level === 'error').length;
   const crashes = diag?.crashes ?? 0;
   const ready = status.transcription.state === 'ready';
   const mic = !!status.permissions.microphone;
@@ -65,7 +65,7 @@ export function DiagnosticsPage() {
           <Fact label={t('diag.aiApplied')} value={F.count(lang, count('appliquée'))} />
           <Fact label={t('diag.aiDiscarded')} value={F.count(lang, count('écartée'))} />
           <Fact label={t('diag.aiFailed')} value={F.count(lang, count('en échec'))} />
-          <Fact label={t('diag.logErrors')} value={F.count(lang, realErrors)} alert={realErrors > 0} />
+          <Fact label={t('diag.logErrors')} value={F.count(lang, errors)} alert={errors > 0} />
           <Fact label={t('diag.crashes')} value={F.count(lang, crashes)} alert={crashes > 0} />
         </RuledSection>
 
@@ -109,16 +109,16 @@ export function DiagnosticsPage() {
           )}
         </RuledSection>
 
-        <RuledSection title={errors.length ? `${t('diag.errors')} · ${errors.length}` : t('diag.errors')}>
-          {errors.length === 0 && <p className="label-muted row-pad">{t('diag.noErrors')}</p>}
-          {errors.slice(0, 25).map((e) => (
+        <RuledSection title={problems.length ? `${t('diag.errors')} · ${problems.length}` : t('diag.errors')}>
+          {problems.length === 0 && <p className="label-muted row-pad">{t('diag.noErrors')}</p>}
+          {problems.slice(0, 25).map((e) => (
             <div key={e.ts + e.msg} className="log-entry">
               <div className="log-head">
-                <Tag text={e.level === 'warning' ? t('diag.warning') : t('diag.error')} tone={e.level === 'warning' ? 'accent' : 'negative'} />
+                <Tag text={e.level === 'warn' ? t('diag.warning') : t('diag.error')} tone={e.level === 'warn' ? 'accent' : 'negative'} />
                 <span className="meta">{e.cat} · {F.moment(lang, new Date(e.ts))}</span>
               </div>
               <p className="log-msg">{e.msg}</p>
-              <p className="log-at selectable">{e.at}{e.ctx ? ' · ' + Object.entries(e.ctx).map(([k, v]) => `${k}=${v}`).sort().join(' ') : ''}</p>
+              <p className="log-at selectable">{e.at}</p>
             </div>
           ))}
         </RuledSection>

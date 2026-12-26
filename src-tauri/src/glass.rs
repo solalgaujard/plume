@@ -1,28 +1,32 @@
-//! The system glass behind the interface, on macOS: a panel behind the sidebar of the main window, and a
-//! capsule that follows the shape of the pill. The web page leaves those areas transparent and the glass
-//! shows through. On macOS 26 it is the system's Liquid Glass; before, the classic vibrancy. Nothing on
-//! other systems: the page then paints its own surfaces.
+//! The glass of the system behind the interface, on a Mac: a panel behind the sidebar, a capsule that follows the pill.
+//! The pages leave these areas transparent. Liquid Glass from macOS 26, the classic vibrancy before.
 
-use tauri::WebviewWindow;
+use plume_core::settings::Appearance;
+use serde::Deserialize;
+use tauri::{Theme, WebviewWindow};
 
-/// Whether a system glass sits behind the windows (the interface asks before leaving areas transparent).
-pub fn available() -> bool {
-    cfg!(target_os = "macos")
+/// The capsule of the pill, in CSS pixels from the top-left corner of its window.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct PillShape {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    /// 0 when hidden, 1 when shown.
+    opacity: f64,
 }
 
-/// Follows the theme chosen in the settings for the window, its glass and the menus.
-pub fn apply_theme(window: &WebviewWindow, appearance: &str) {
+/// Applies the chosen theme to the window, its glass and the menus.
+pub fn apply_theme(window: &WebviewWindow, appearance: Appearance) {
     let theme = match appearance {
-        "light" => Some(tauri::Theme::Light),
-        "dark" => Some(tauri::Theme::Dark),
-        _ => None,
+        Appearance::System => None,
+        Appearance::Light => Some(Theme::Light),
+        Appearance::Dark => Some(Theme::Dark),
     };
     let _ = window.set_theme(theme);
-    let dark = match theme {
-        Some(chosen) => chosen == tauri::Theme::Dark,
-        None => window.theme().map(|t| t == tauri::Theme::Dark).unwrap_or(false),
-    };
-    set_backdrop(window, dark);
+    set_backdrop(window, theme.or(window.theme().ok()) == Some(Theme::Dark));
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -35,7 +39,7 @@ pub fn prepare_main(_window: &WebviewWindow) {}
 #[cfg(not(target_os = "macos"))]
 pub fn prepare_pill(_window: &WebviewWindow) {}
 #[cfg(not(target_os = "macos"))]
-pub fn set_pill_shape(_app: &tauri::AppHandle, _shape: &serde_json::Value) {}
+pub fn set_pill_shape(_app: &tauri::AppHandle, _shape: PillShape) {}
 
 #[cfg(target_os = "macos")]
 pub use mac::{prepare_main, prepare_pill, set_pill_shape};
@@ -47,8 +51,9 @@ mod mac {
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{class, msg_send};
     use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-    use serde_json::Value;
     use tauri::{AppHandle, Manager, WebviewWindow};
+
+    use super::PillShape;
 
     /// Sidebar panel of the main window, as the page draws it (see the contract): 8 pt from the left, 32 pt
     /// from the top, 208 pt wide, 8 pt from the bottom, corners of 12 pt.
@@ -198,11 +203,9 @@ mod mac {
         });
     }
 
-    /// Moves the glass to the shape the pill reports (in CSS pixels from the top-left corner of its window).
-    pub fn set_pill_shape(app: &AppHandle, shape: &Value) {
+    /// Moves the glass to the shape the page of the pill reports.
+    pub fn set_pill_shape(app: &AppHandle, PillShape { x, y, width, height, radius, opacity }: PillShape) {
         let Some(window) = app.get_webview_window(crate::pill::LABEL) else { return };
-        let read = |key: &str| shape[key].as_f64().unwrap_or(0.0);
-        let (x, y, width, height, radius, opacity) = (read("x"), read("y"), read("width"), read("height"), read("radius"), read("opacity"));
         let handle = window.clone();
         let _ = window.run_on_main_thread(move || unsafe {
             let glass = PILL_GLASS.load(Ordering::Relaxed) as *mut AnyObject;

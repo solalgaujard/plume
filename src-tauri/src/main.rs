@@ -1,12 +1,11 @@
-//! Plume: local voice dictation, everywhere you type. This is the app itself: the window, the pill, the menu
-//! bar, and the wiring between the interface (`ui/`), the engine and the operating system.
+//! Plume: local voice dictation, everywhere you type. This is the app: the window, the pill, the menu bar, and what
+//! connects the interface (`ui/`), the engine and the system.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
 mod controller;
 mod glass;
-mod glyph;
 mod learner;
 mod paths;
 mod pill;
@@ -15,129 +14,48 @@ mod setup;
 mod state;
 mod tray;
 
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-use plume_core::history::HistoryStore;
-use plume_core::hotkey::HotkeyMachine;
-use plume_core::lang::Os;
-use plume_core::log::{Cat, Log};
-use plume_core::persistence::Persistence;
-use plume_core::review;
-use plume_core::settings::SettingsStore;
-use plume_engine::models::ModelStore;
-use plume_engine::recordings::Recordings;
-use plume_engine::transcriber::Transcriber;
-use plume_platform::{InputListener, PlatformError};
+use chrono::{DateTime, Utc};
+use plume_core::log::{recent, FileLog};
+use plume_core::settings::Appearance;
+use plume_platform::{InputListener, Permission, PermissionKind, PlatformError};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use state::{lock, Plume};
+use controller::Msg;
+use paths::Paths;
+use state::{lock, plume, Plume};
 
-/// True from the second call on: the Accessibility prompt is shown once per launch.
-fn asked_for_accessibility() -> bool {
-    static ASKED: AtomicBool = AtomicBool::new(false);
-    ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Started at login: the window stays closed, Plume waits in the menu bar.
+/// Plume starts with the session: the window stays closed.
 const HIDDEN_FLAG: &str = "--hidden";
+/// The last line of the log when Plume quits, and the line written at the next start when it is missing.
+const CLOSED: &str = "Plume closed";
+pub const CRASHED: &str = "Plume had stopped without closing";
 
-/// Sends what the engine and the platform layer log (`log` crate) to Plume's own log file.
-struct LogBridge(Log);
-
-impl log::Log for LogBridge {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.target().starts_with("plume")
-    }
-
-    fn log(&self, record: &log::Record) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let target = record.target();
-        let cat = if ["speech", "transcriber", "models", "setup"].iter().any(|t| target.contains(t)) {
-            Cat::Whisper
-        } else if target.contains("audio") || target.contains("recordings") || target.contains("sounds") {
-            Cat::Audio
-        } else if target.contains("llm") || target.contains("cleanup") {
-            Cat::Ai
-        } else if target.contains("learner") {
-            Cat::Learn
-        } else if target.contains("reviewer") {
-            Cat::Review
-        } else if target.contains("platform") {
-            Cat::Hotkey
-        } else {
-            Cat::App
-        };
-        let message = record.args().to_string();
-        match record.level() {
-            log::Level::Error => self.0.error(cat, &message, &[]),
-            log::Level::Warn => self.0.warning(cat, &message, &[]),
-            log::Level::Info => self.0.info(cat, &message, &[]),
-            _ => self.0.debug(cat, &message, &[]),
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn build_state(app: &AppHandle) -> Arc<Plume> {
-    let paths = paths::resolve();
-    let os = Os::current();
-    let _ = std::fs::create_dir_all(&paths.data);
-    let log = Log::new(&paths.logs);
-    let _ = log::set_boxed_logger(Box::new(LogBridge(log.clone())));
+/// Opens the log, and notes there what no other part of Plume can say: the crash of the last run, a thread that panics.
+fn open_log(paths: &Paths) {
+    let last = recent(&paths.logs, log::Level::Trace, DateTime::<Utc>::MIN_UTC, 1);
+    let _ = log::set_boxed_logger(Box::new(FileLog::new(&paths.logs)));
     log::set_max_level(log::LevelFilter::Debug);
-    let calendar = state::local_calendar();
-    let persistence = || Persistence::new(log.clone());
-    let settings = SettingsStore::open(&paths.data, os, persistence());
-    let log_for_history = log.clone();
-    let history = HistoryStore::open(&paths.data, persistence(), calendar.clone(), move || log_for_history.recent_lines());
-    let review = std::fs::read(paths.data.join("revue.json")).ok().and_then(|data| review::State::decode(&data)).unwrap_or_default();
-    let recordings = Recordings::new(paths.data.join("enregistrements"), calendar.clone());
-    let plume = Arc::new(Plume {
-        app: app.clone(),
-        os,
-        log,
-        calendar,
-        locale: plume_platform::system_locale(),
-        settings: Mutex::new(settings),
-        history: Mutex::new(history),
-        review: Mutex::new(review),
-        review_running: AtomicBool::new(false),
-        transcriber: Arc::new(Transcriber::default()),
-        readiness: Mutex::new(setup::Readiness::Ready),
-        prepare_run: AtomicU64::new(0),
-        models: ModelStore::new(paths.data.join("models")),
-        recordings,
-        control: Mutex::new(None),
-        activity: AtomicU8::new(0),
-        listener: Mutex::new(None),
-        timings: Mutex::new(VecDeque::new()),
-        pill: pill::Pill::default(),
-        paths,
-    });
-    plume
+    if last.first().is_some_and(|entry| entry.msg != CLOSED) {
+        log::error!("{CRASHED}");
+    }
+    log::info!("Plume {} on {}", env!("CARGO_PKG_VERSION"), plume_platform::os_version());
+    std::panic::set_hook(Box::new(|panic| log::error!("{panic}")));
 }
 
 fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
-    let plume = state::plume(app);
-    // `PLUME_PAGE` opens the window on a given page (screenshots of the real app).
-    let url = match std::env::var("PLUME_PAGE") {
-        Ok(page) => format!("index.html?page={page}"),
-        Err(_) => "index.html".to_string(),
-    };
-    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(url.into()))
+    // `PLUME_PAGE`: opens on this page, for screenshots of the real app.
+    let page = std::env::var("PLUME_PAGE").map(|page| format!("?page={page}")).unwrap_or_default();
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(format!("index.html{page}").into()))
         .title("Plume")
         .inner_size(940.0, 660.0)
         .min_inner_size(820.0, 560.0)
-        // Started hidden (at login), the window must not take the keyboard from the app in front.
+        // Created hidden, a window must not take the keyboard from the app in front.
         .focused(visible)
         .visible(visible);
-    // On macOS the title bar melts into the window; the page keeps the top 32 points for the window buttons.
+    // The title bar melts into the page, which leaves its first 32 points to the window buttons.
     #[cfg(target_os = "macos")]
     let builder = builder
         .transparent(true)
@@ -146,105 +64,85 @@ fn create_main_window(app: &AppHandle, visible: bool) -> tauri::Result<()> {
         .traffic_light_position(tauri::LogicalPosition::new(18.0, 20.0));
     let window = builder.build()?;
     glass::prepare_main(&window);
-    glass::apply_theme(&window, plume.settings().appearance.raw());
+    glass::apply_theme(&window, plume(app).settings().appearance);
     Ok(())
 }
 
-/// Brings the window to the front, creating it again if it was closed.
+/// Brings the window to the front.
 pub fn show_main(app: &AppHandle) {
-    match app.get_webview_window("main") {
-        Some(window) => {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
-        None => {
-            let _ = create_main_window(app, true);
-        }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
     }
 }
 
-/// Starts listening to the dictation key. On macOS this needs the Accessibility permission: until it is
-/// granted, the app keeps trying, so that dictation works the moment the user ticks the box.
-fn start_listener(plume: Arc<Plume>, machine: Arc<Mutex<HotkeyMachine>>) {
-    std::thread::spawn(move || loop {
-        match InputListener::start(plume.hotkey(), controller::input_handler(plume.clone(), machine.clone())) {
-            Ok(listener) => {
-                *lock(&plume.listener) = Some(listener);
-                log::info!("listening to the dictation key ({:?})", plume.hotkey());
-                plume.emit_status();
-                return;
-            }
-            Err(PlatformError::NotPermitted) => {
-                // First refusal: show the system's own prompt, which leads to the right page of the settings,
-                // and say on the pill what is missing. Then keep trying quietly.
-                if !asked_for_accessibility() {
-                    log::warn!("the system does not allow listening to the keyboard yet: asking");
-                    plume_platform::request_permission(plume_platform::PermissionKind::Accessibility);
-                    let text = plume.lang().pick(
-                        "Autorise Plume dans Réglages Système > Confidentialité et sécurité > Accessibilité",
-                        "Allow Plume in System Settings > Privacy & Security > Accessibility",
-                    );
-                    plume.pill.flash(&plume, text, true, 12.0);
+/// Listens to the dictation key, as soon as the system allows it: a Mac asks the person for the Accessibility
+/// permission, and dictation works the moment they give it.
+fn listen(plume: Arc<Plume>) {
+    std::thread::spawn(move || {
+        let mut asked = false;
+        loop {
+            match InputListener::start(plume.hotkey(), controller::input_handler(plume.clone())) {
+                Ok(listener) => {
+                    *lock(&plume.listener) = Some(listener);
+                    log::info!("listening to the dictation key ({:?})", plume.hotkey());
+                    return plume.emit_status();
                 }
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            Err(error) => {
-                log::error!("the dictation key cannot be listened to: {error}");
-                return;
+                Err(PlatformError::NotPermitted) => {
+                    if !std::mem::replace(&mut asked, true) {
+                        log::warn!("the system does not allow listening to the keyboard yet");
+                        plume_platform::request_permission(PermissionKind::Accessibility);
+                        let text = plume.lang().pick(
+                            "Autorise Plume dans Réglages Système > Confidentialité et sécurité > Accessibilité",
+                            "Allow Plume in System Settings > Privacy & Security > Accessibility",
+                        );
+                        plume.pill.flash(&plume, text, true, 12.0);
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                Err(error) => return log::error!("the dictation key cannot be listened to: {error}"),
             }
         }
     });
 }
 
-fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let plume = build_state(app);
+fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let paths = Paths::of_this_system();
+    std::fs::create_dir_all(&paths.data)?;
+    open_log(&paths);
+    let (control, messages) = mpsc::channel();
+    let plume = Arc::new(Plume::new(app, paths, control));
     app.manage(plume.clone());
 
-    let hidden = std::env::args().any(|a| a == HIDDEN_FLAG);
-    create_main_window(app, !hidden)?;
+    create_main_window(app, !std::env::args().any(|arg| arg == HIDDEN_FLAG))?;
     pill::create(app)?;
     tray::create(app)?;
-    plume.pill.rest(&plume);
-
-    let machine = Arc::new(Mutex::new(HotkeyMachine::new()));
-    let (control, messages) = mpsc::channel();
-    *lock(&plume.control) = Some(control);
     {
-        let (plume, machine) = (plume.clone(), machine.clone());
-        std::thread::Builder::new().name("plume-controller".into()).spawn(move || controller::run(plume, machine, messages))?;
+        let plume = plume.clone();
+        std::thread::spawn(move || controller::run(plume, messages));
     }
-    // The microphone prompt comes now rather than in the middle of the first dictation.
-    if plume_platform::permission(plume_platform::PermissionKind::Microphone) == plume_platform::Permission::Undetermined {
-        plume_platform::request_permission(plume_platform::PermissionKind::Microphone);
+    // The question of the system comes now rather than in the middle of the first dictation.
+    if plume_platform::permission(PermissionKind::Microphone) == Permission::Undetermined {
+        plume_platform::request_permission(PermissionKind::Microphone);
     }
-    start_listener(plume.clone(), machine);
+    listen(plume.clone());
     setup::prepare(&plume);
-    reviewer::schedule(plume.clone());
-    if let Some(path) = plume.recordings.recover_interrupted() {
-        log::warn!("a dictation was interrupted, its audio is transcribed now");
-        plume.send(controller::Msg::Retranscribe { path, interrupted: true });
+    for path in plume.recordings.recover_interrupted() {
+        log::warn!("a dictation was interrupted: its audio is transcribed now");
+        plume.send(Msg::Retranscribe { path, interrupted: true });
     }
-
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(2));
-        plume.transcriber.rest();
-        // The pill follows the mouse from one screen to another while nothing is being dictated.
-        if !plume.pill.is_shown() {
-            pill::place(&plume.app);
-        }
-    });
+    reviewer::schedule(plume);
     Ok(())
 }
 
 fn main() {
     let mut builder = tauri::Builder::default();
-    // One Plume per session: a second launch shows the window of the first. A copy started on a data folder of
-    // its own (`PLUME_DATA_DIR`: tests, a second copy) is another Plume and runs beside it.
+    // A second launch shows the window of the first. One with a data folder of its own is another Plume.
     if std::env::var_os("PLUME_DATA_DIR").is_none() {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)));
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));
     }
-    let app = builder
+    builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![HIDDEN_FLAG])))
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -271,38 +169,34 @@ fn main() {
             commands::pill_set_zones,
             commands::pill_set_shape,
         ])
-        .setup(|app| setup(app.handle()))
-        .on_window_event(|window, event| {
-            // Closing the window does not quit Plume: it keeps listening from the menu bar.
-            match (event, window.label()) {
-                (WindowEvent::CloseRequested { api, .. }, "main") => {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
-                // The system switched between light and dark while Plume follows it: the paper behind the glass too.
-                (WindowEvent::ThemeChanged(theme), "main") => {
-                    let plume = state::plume(window.app_handle());
-                    if plume.settings().appearance.raw() == "system" {
-                        if let Some(main) = window.app_handle().get_webview_window("main") {
-                            glass::set_backdrop(&main, *theme == tauri::Theme::Dark);
-                        }
-                    }
-                }
-                _ => {}
+        .setup(|app| start(app.handle()))
+        .on_window_event(|window, event| match (event, window.label()) {
+            // Plume goes on in the menu bar.
+            (WindowEvent::CloseRequested { api, .. }, "main") => {
+                api.prevent_close();
+                let _ = window.hide();
             }
+            // The system went from light to dark: the paper behind the glass follows.
+            (WindowEvent::ThemeChanged(theme), "main") => {
+                let app = window.app_handle();
+                if let (Appearance::System, Some(main)) = (plume(app).settings().appearance, app.get_webview_window("main")) {
+                    glass::set_backdrop(&main, *theme == tauri::Theme::Dark);
+                }
+            }
+            _ => {}
         })
         .build(tauri::generate_context!())
-        .expect("Plume could not start");
-
-    app.run(|app, event| match event {
-        #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => show_main(app),
-        RunEvent::Exit => {
-            let plume = state::plume(app);
-            lock(&plume.listener).take();
-            plume_platform::restore_volume();
-            plume.transcriber.unload();
-        }
-        _ => {}
-    });
+        .expect("Plume could not start")
+        .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
+            RunEvent::Reopen { .. } => show_main(app),
+            RunEvent::Exit => {
+                let plume = plume(app);
+                lock(&plume.listener).take();
+                plume_platform::restore_volume();
+                plume.transcriber.unload();
+                log::info!("{CLOSED}");
+            }
+            _ => {}
+        });
 }

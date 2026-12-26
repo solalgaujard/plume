@@ -1,8 +1,6 @@
 /**
- * A critically damped spring (no bounce), the web twin of SwiftUI's `.spring(duration: 0.3, bounce: 0)`:
- * stiffness (2π/d)², damping 4π/d, unit mass. Interruptible: a new target keeps the current position and velocity,
- * so a mouse that leaves mid-way makes the shape turn back from where it is.
- * With reduced motion it becomes a short ease-out tween (SwiftUI `.easeOut(duration: 0.12)`).
+ * A spring without bounce: stiffness (2π/d)², damping 4π/d, unit mass. A new target keeps the position and the velocity:
+ * when the mouse leaves midway, the shape turns back from where it is. With reduced motion, a short ease-out instead.
  */
 export interface Vec {
   w: number;

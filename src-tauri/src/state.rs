@@ -1,66 +1,76 @@
-//! The state of the running app, shared by the windows, the menu bar and the dictation controller, and the
-//! JSON it gives to the interface (the shapes are those of `ui/src/backend/contract.ts`).
+//! What the parts of the app share, and what the interface sees of it (`ui/src/backend/contract.ts`).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use plume_core::date::{Calendar, Timestamp};
-use plume_core::history::HistoryStore;
-use plume_core::lang::{Lang, Os};
-use plume_core::log::Log;
-use plume_core::persistence::Persistence;
-use plume_core::review;
+use chrono::{DateTime, Utc};
+use plume_core::history::{History, HistoryEntry};
+use plume_core::hotkey::{Hotkey, HotkeyMachine};
 use plume_core::settings::{Engine, Settings, SettingsStore, AUTO};
+use plume_core::{review, Lang};
 use plume_engine::cleanup::LlmSource;
 use plume_engine::llm::{self, ClaudeApiLlm, ClaudeCodeLlm, Llm, LocalLlm};
 use plume_engine::models::{Model, ModelStore, OTHER_LANGUAGES};
 use plume_engine::recordings::Recordings;
 use plume_engine::transcriber::Transcriber;
-use plume_platform::{Hotkey, InputListener, Permission, PermissionKind};
+use plume_platform::{InputListener, Permission, PermissionKind};
+use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
 
 use crate::controller::Msg;
 use crate::paths::Paths;
 use crate::pill::Pill;
 use crate::setup::Readiness;
 
-pub const CONTRACT_VERSION: u32 = 1;
-const KEYRING_SERVICE: &str = "Plume";
-const KEYRING_USER: &str = "anthropic";
+const REVIEW: &str = "revue.json";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Activity {
-    Idle = 0,
-    Listening = 1,
-    Processing = 2,
+    #[default]
+    Idle,
+    Listening,
+    Processing,
+}
+
+/// Seconds spent in each step of a dictation.
+#[derive(Clone, Debug, Serialize)]
+pub struct Timing {
+    pub id: Uuid,
+    pub date: DateTime<Utc>,
+    pub audio: f64,
+    pub transcription: f64,
+    pub ai: f64,
+    pub total: f64,
 }
 
 pub struct Plume {
     pub app: AppHandle,
-    pub os: Os,
     pub paths: Paths,
-    pub log: Log,
-    pub calendar: Calendar,
+    /// Language of the system ("fr-FR").
     pub locale: String,
-    pub settings: Mutex<SettingsStore>,
-    pub history: Mutex<HistoryStore>,
+    settings: Mutex<SettingsStore>,
+    pub history: Mutex<History>,
     pub review: Mutex<review::State>,
     pub review_running: AtomicBool,
     pub transcriber: Arc<Transcriber>,
-    pub readiness: Mutex<Readiness>,
-    /// Counts the calls to `setup::prepare`: only the latest one keeps running.
-    pub prepare_run: AtomicU64,
     pub models: ModelStore,
+    pub readiness: Mutex<Readiness>,
+    /// Counts the calls to `setup::prepare`: only the last one goes on.
+    pub preparations: AtomicU64,
     pub recordings: Recordings,
-    pub control: Mutex<Option<Sender<Msg>>>,
-    pub activity: AtomicU8,
+    /// To the thread that conducts the dictations.
+    pub control: Sender<Msg>,
+    pub activity: Mutex<Activity>,
+    /// What the dictation key means, press after press; and the listener that reads it.
+    pub keys: Mutex<HotkeyMachine>,
     pub listener: Mutex<Option<InputListener>>,
-    /// Stage timings of the last dictations, most recent first.
-    pub timings: Mutex<VecDeque<Value>>,
+    /// Of the last dictations, most recent first.
+    pub timings: Mutex<VecDeque<Timing>>,
     pub pill: Pill,
 }
 
@@ -68,137 +78,138 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// The shared state, from any handle of the app.
+pub fn plume(app: &AppHandle) -> Arc<Plume> {
+    app.state::<Arc<Plume>>().inner().clone()
+}
+
 impl Plume {
-    pub fn settings(&self) -> Settings {
-        lock(&self.settings).settings().clone()
-    }
-
-    /// Language of the interface: the user's choice, or the system's.
-    pub fn lang(&self) -> Lang {
-        lock(&self.settings).settings().interface_language.resolve(&self.locale)
-    }
-
-    pub fn activity(&self) -> Activity {
-        match self.activity.load(Ordering::Relaxed) {
-            1 => Activity::Listening,
-            2 => Activity::Processing,
-            _ => Activity::Idle,
+    pub fn new(app: &AppHandle, paths: Paths, control: Sender<Msg>) -> Plume {
+        let data = &paths.data;
+        let review = std::fs::read(data.join(REVIEW)).ok().and_then(|data| serde_json::from_slice(&data).ok());
+        Plume {
+            app: app.clone(),
+            locale: plume_platform::system_locale(),
+            settings: Mutex::new(SettingsStore::open(data)),
+            history: Mutex::new(History::open(data)),
+            review: Mutex::new(review.unwrap_or_default()),
+            review_running: AtomicBool::default(),
+            transcriber: Arc::default(),
+            models: ModelStore::new(data.join("models")),
+            readiness: Mutex::new(Readiness::Ready),
+            preparations: AtomicU64::default(),
+            recordings: Recordings::new(data.join("enregistrements")),
+            control,
+            activity: Mutex::default(),
+            keys: Mutex::default(),
+            listener: Mutex::default(),
+            timings: Mutex::default(),
+            pill: Pill::new(app.clone()),
+            paths,
         }
     }
 
     pub fn send(&self, message: Msg) {
-        if let Some(control) = lock(&self.control).as_ref() {
-            let _ = control.send(message);
-        }
+        let _ = self.control.send(message);
     }
 
-    pub fn emit(&self, event: &str, payload: Value) {
+    pub fn emit(&self, event: &str, payload: impl Serialize + Clone) {
         let _ = self.app.emit(event, payload);
     }
 
-    pub fn hotkey(&self) -> Hotkey {
-        Hotkey::for_this_system(self.settings().hotkey.raw())
+    // Settings
+
+    pub fn settings(&self) -> Arc<Settings> {
+        lock(&self.settings).settings()
     }
 
-    // -----------------------------------------------------------------------------------------------------------
-    // Secrets
-    // -----------------------------------------------------------------------------------------------------------
+    /// Changes the settings, writes them and tells the interface, when something really changed.
+    pub fn change_settings<T>(&self, change: impl FnOnce(&mut Settings) -> T) -> T {
+        let mut store = lock(&self.settings);
+        let mut settings = (*store.settings()).clone();
+        let result = change(&mut settings);
+        if settings != *store.settings() {
+            store.set(settings);
+            self.emit("settings_changed", &*store.settings());
+        }
+        result
+    }
+
+    /// Language of the interface.
+    pub fn lang(&self) -> Lang {
+        self.settings().interface_language.resolve(&self.locale)
+    }
+
+    pub fn hotkey(&self) -> Hotkey {
+        self.settings().hotkey.on_this_system()
+    }
 
     pub fn api_key(&self) -> Option<String> {
-        keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?.get_password().ok().filter(|k| !k.is_empty())
+        api_key_entry().ok()?.get_password().ok().filter(|key| !key.is_empty())
     }
 
-    pub fn set_api_key(&self, key: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())?;
-        if key.is_empty() {
-            match entry.delete_credential() {
-                Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                Err(e) => Err(e.to_string()),
-            }
-        } else {
-            entry.set_password(key).map_err(|e| e.to_string())
+    pub fn set_api_key(&self, key: &str) -> keyring::Result<()> {
+        match key {
+            "" => api_key_entry()?.delete_credential().or_else(|error| if matches!(error, keyring::Error::NoEntry) { Ok(()) } else { Err(error) }),
+            key => api_key_entry()?.set_password(key),
         }
     }
 
-    /// A neutral folder to run the Claude Code CLI from, so that it loads no project.
-    pub fn claude_work_dir(&self) -> PathBuf {
-        self.paths.data.join("claude-neutre")
+    // History
+
+    pub fn add_to_history(&self, entry: HistoryEntry) {
+        lock(&self.history).add(entry.clone());
+        self.emit("history_added", entry);
+        self.emit("stats_changed", self.stats());
+        crate::tray::refresh(&self.app);
     }
 
-    // -----------------------------------------------------------------------------------------------------------
-    // JSON for the interface
-    // -----------------------------------------------------------------------------------------------------------
-
-    pub fn permission(&self, kind: PermissionKind) -> bool {
-        plume_platform::permission(kind) == Permission::Granted
+    pub fn save_review(&self) {
+        let text = serde_json::to_vec_pretty(&*lock(&self.review)).unwrap_or_default();
+        plume_core::write_file(&self.paths.data.join(REVIEW), &text);
+        self.emit("review_changed", self.review());
     }
 
-    pub fn status_json(&self) -> Value {
-        let transcription = match &*lock(&self.readiness) {
-            Readiness::Downloading { percent } => json!({ "state": "downloading", "percent": percent }),
-            Readiness::Ready => json!({ "state": "ready" }),
-            Readiness::Failed(message) => json!({ "state": "failed", "message": message }),
-        };
-        let mut permissions = json!({ "microphone": self.permission(PermissionKind::Microphone) });
-        if self.os == Os::MacOS {
-            permissions["accessibility"] = json!(self.permission(PermissionKind::Accessibility));
+    // What the interface sees
+
+    pub fn status(&self) -> Value {
+        let granted = |kind| plume_platform::permission(kind) == Permission::Granted;
+        let mut permissions = json!({ "microphone": granted(PermissionKind::Microphone) });
+        if cfg!(target_os = "macos") {
+            permissions["accessibility"] = json!(granted(PermissionKind::Accessibility));
         }
         json!({
             "permissions": permissions,
-            "transcription": transcription,
+            "transcription": *lock(&self.readiness),
             "hotkeyActive": lock(&self.listener).is_some(),
-            "activity": match self.activity() {
-                Activity::Idle => "idle",
-                Activity::Listening => "listening",
-                Activity::Processing => "processing",
-            },
+            "activity": *lock(&self.activity),
         })
     }
 
-    pub fn emit_status(&self) {
-        self.emit("status_changed", self.status_json());
-    }
-
-    pub fn glass(&self) -> bool {
-        crate::glass::available()
-    }
-
-    pub fn hotkey_tokens(hotkey: Hotkey) -> (Vec<&'static str>, &'static str) {
-        match hotkey {
-            Hotkey::Fn => (vec!["fn"], "ctrl"),
-            Hotkey::RightOption => (vec!["rightOption"], "ctrl"),
-            Hotkey::RightCommand => (vec!["rightCommand"], "ctrl"),
-            Hotkey::RightControl if cfg!(target_os = "macos") => (vec!["rightControl"], "option"),
-            Hotkey::RightControl => (vec!["rightControl"], "shift"),
-            Hotkey::CtrlWin => (vec!["ctrl", "win"], "shift"),
-        }
-    }
-
-    pub fn system_json(&self) -> Value {
-        let mac = self.os == Os::MacOS;
+    pub fn system(&self) -> Value {
+        let mac = cfg!(target_os = "macos");
         let hotkeys: Vec<Value> = Hotkey::available()
             .iter()
-            .map(|h| {
-                let (keys, command) = Self::hotkey_tokens(*h);
-                json!({ "id": h.key(), "keys": keys, "commandModifier": command })
+            .map(|hotkey| {
+                let (keys, command) = keycaps(*hotkey);
+                json!({ "id": hotkey, "keys": keys, "commandModifier": command })
             })
             .collect();
+        let microphones: Vec<Value> = plume_engine::audio::input_devices().into_iter().map(|d| json!({ "uid": d.id, "name": d.name })).collect();
         let model = Model::for_language(&self.settings().language);
-        let microphones: Vec<Value> =
-            plume_engine::audio::input_devices().into_iter().map(|d| json!({ "uid": d.id, "name": d.name })).collect();
         json!({
             "platform": if mac { "macos" } else { "windows" },
             "osVersion": plume_platform::os_version(),
             "version": env!("CARGO_PKG_VERSION"),
             "locale": self.locale,
-            "glass": self.glass(),
+            "glass": mac,
             "shortcuts": {
                 "primary": if mac { "cmd" } else { "ctrl" },
-                "pasteLast": if mac { json!(["ctrl", "cmd", "V"]) } else { json!(["alt", "shift", "V"]) },
+                "pasteLast": if mac { ["ctrl", "cmd", "V"] } else { ["alt", "shift", "V"] },
                 "cancel": ["escape"],
             },
             "hotkeys": hotkeys,
-            "permissions": if mac { json!(["microphone", "accessibility"]) } else { json!(["microphone"]) },
+            "permissions": if mac { vec!["microphone", "accessibility"] } else { vec!["microphone"] },
             "microphones": microphones,
             "model": { "name": model.name(), "megabytes": model.megabytes() },
             "languages": std::iter::once(AUTO).chain(OTHER_LANGUAGES).collect::<Vec<_>>(),
@@ -209,72 +220,47 @@ impl Plume {
         })
     }
 
-    pub fn emit_system(&self) {
-        self.emit("system_changed", self.system_json());
-    }
-
-    pub fn stats_json(&self) -> Value {
+    pub fn stats(&self) -> Value {
         let history = lock(&self.history);
-        json!({
-            "lifetime": history.stats().to_json(),
-            "today": history.today(Timestamp::now(), &self.calendar).to_json(),
-        })
+        json!({ "lifetime": history.stats(), "today": history.today() })
     }
 
-    pub fn review_json(&self) -> Value {
-        json!({ "state": lock(&self.review).to_json(), "running": self.review_running.load(Ordering::Relaxed) })
+    pub fn review(&self) -> Value {
+        json!({ "state": *lock(&self.review), "running": self.review_running.load(Ordering::Relaxed) })
     }
 
-    pub fn state_json(&self) -> Value {
-        let settings = self.settings().to_json();
-        let history: Vec<Value> = lock(&self.history).items().iter().map(|e| e.to_json()).collect();
-        json!({
-            "contract": CONTRACT_VERSION,
-            "system": self.system_json(),
-            "status": self.status_json(),
-            "settings": settings,
-            "history": history,
-            "stats": self.stats_json(),
-            "review": self.review_json(),
-        })
+    pub fn emit_status(&self) {
+        self.emit("status_changed", self.status());
     }
 
-    pub fn save_review(&self) {
-        let text = lock(&self.review).to_json_string();
-        Persistence::new(self.log.clone()).write(text.as_bytes(), &self.paths.data.join("revue.json"));
-        self.emit("review_changed", self.review_json());
+    pub fn emit_system(&self) {
+        self.emit("system_changed", self.system());
     }
 }
 
-/// The language models behind the engines of the settings.
-pub struct Llms {
-    pub plume: std::sync::Weak<Plume>,
+fn api_key_entry() -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("Plume", "anthropic")
 }
 
-impl LlmSource for Llms {
+/// What is drawn for a dictation key, and the key that turns it into the command mode.
+pub fn keycaps(hotkey: Hotkey) -> (&'static [&'static str], &'static str) {
+    let other = if cfg!(target_os = "macos") { "ctrl" } else { "shift" };
+    match hotkey {
+        Hotkey::Fn => (&["fn"], other),
+        Hotkey::RightOption => (&["rightOption"], other),
+        Hotkey::RightCommand => (&["rightCommand"], other),
+        Hotkey::RightControl => (&["rightControl"], if cfg!(target_os = "macos") { "option" } else { other }),
+        Hotkey::CtrlWin => (&["ctrl", "win"], other),
+    }
+}
+
+impl LlmSource for Plume {
     fn llm(&self, engine: Engine, settings: &Settings) -> Option<Box<dyn Llm>> {
-        let plume = self.plume.upgrade()?;
         match engine {
             Engine::Off => None,
-            Engine::ClaudeCode => {
-                llm::claude_binary()?;
-                Some(Box::new(ClaudeCodeLlm::for_dictation(plume.claude_work_dir())))
-            }
-            Engine::Claude => plume.api_key().map(|key| Box::new(ClaudeApiLlm::new(key)) as Box<dyn Llm>),
+            Engine::ClaudeCode => llm::claude_binary().map(|_| Box::new(ClaudeCodeLlm::for_dictation(self.paths.neutral())) as Box<dyn Llm>),
+            Engine::Claude => self.api_key().map(|key| Box::new(ClaudeApiLlm::new(key)) as Box<dyn Llm>),
             Engine::Local => Some(Box::new(LocalLlm { url: settings.local_url.clone(), model: settings.local_model.clone() })),
         }
     }
-}
-
-/// The shared state, from a Tauri handle.
-pub fn plume(app: &AppHandle) -> Arc<Plume> {
-    app.state::<Arc<Plume>>().inner().clone()
-}
-
-/// Local time for the names of days, archives and recordings.
-pub fn local_calendar() -> Calendar {
-    use chrono::{Local, Offset, TimeZone};
-    Calendar::from_fn(|t: Timestamp| {
-        Local.timestamp_opt(t.unix() as i64, 0).single().map(|d| d.offset().fix().local_minus_utc() as i64).unwrap_or(0)
-    })
 }

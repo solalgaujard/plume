@@ -1,80 +1,33 @@
-//! Regular expressions as `NSRegularExpression` (ICU) runs them, on top of `fancy-regex`.
-//!
-//! ICU's `\s` is `[\t\n\f\r\p{Z}]` (no vertical tab, no U+0085): patterns spell it out with `S` below.
-//! Look-behinds see the text before the search start only when the Swift code searched the whole string;
-//! callers that searched a substring pass that substring.
+//! Regular expressions built from the user's words, and the few operations the rules need.
 
-use fancy_regex::{Regex, RegexBuilder};
+use std::cell::RefCell;
+use std::collections::HashMap;
 
-/// ICU's `\s`, to use inside a character class.
-pub(crate) const S: &str = r"\t\n\x0C\r\p{Z}";
+pub use fancy_regex::Regex;
 
-/// Compiles a pattern built at run time (dictionary corrections, snippets, review terms), keeping the last ones:
-/// the same few hundred patterns come back at every dictation.
-pub(crate) fn cached(pattern: &str, case_insensitive: bool) -> Option<Regex> {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-    thread_local! {
-        static CACHE: RefCell<HashMap<(String, bool), Option<Regex>>> = RefCell::new(HashMap::new());
-    }
-    CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        if let Some(r) = c.get(&(pattern.to_string(), case_insensitive)) {
-            return r.clone();
-        }
-        if c.len() > 2000 {
-            c.clear();
-        }
-        let r = build(pattern, case_insensitive);
-        c.insert((pattern.to_string(), case_insensitive), r.clone());
-        r
-    })
+/// A pattern written in the code, matched whatever the case.
+pub fn rule(pattern: &str) -> Regex {
+    Regex::new(&format!("(?i){pattern}")).expect("the patterns of the code are valid")
 }
 
-pub(crate) fn build(pattern: &str, case_insensitive: bool) -> Option<Regex> {
-    let p = if case_insensitive { format!("(?i){pattern}") } else { pattern.to_string() };
-    RegexBuilder::new(&p).backtrack_limit(50_000_000).build().ok()
+/// Whole words, whatever their case and what separates them ("meta-ads" for "Meta Ads"). The same few hundred words
+/// come back at every dictation: their expressions are kept.
+pub fn words(text: &str, separator: &str, letter: fn(char) -> String) -> Regex {
+    thread_local!(static KEPT: RefCell<HashMap<String, Regex>> = RefCell::default());
+    let words: Vec<String> = text.split([' ', '-']).filter(|w| !w.is_empty()).map(|w| w.chars().map(letter).collect()).collect();
+    let pattern = format!(r"(?<![\p{{L}}\p{{N}}]){}(?![\p{{L}}\p{{N}}])", words.join(separator));
+    KEPT.with_borrow_mut(|kept| kept.entry(pattern).or_insert_with_key(|pattern| rule(pattern)).clone())
 }
 
-/// Every match, left to right, not overlapping: `(start, end)` in bytes.
-pub(crate) fn find_all(re: &Regex, text: &str) -> Vec<(usize, usize)> {
-    re.find_iter(text).filter_map(Result::ok).map(|m| (m.start(), m.end())).collect()
+pub fn literal(letter: char) -> String {
+    fancy_regex::escape(letter.encode_utf8(&mut [0; 4])).into_owned()
 }
 
-pub(crate) fn first(re: &Regex, text: &str) -> Option<(usize, usize)> {
-    re.find(text).ok().flatten().map(|m| (m.start(), m.end()))
+/// How many times a word is in a text.
+pub fn count_word(word: &str, text: &str) -> usize {
+    words(word, r"[\s-]+", literal).find_iter(text).count()
 }
 
-/// `stringByReplacingMatches(in:withTemplate:)` with a literal replacement.
-pub(crate) fn replace_literal(re: &Regex, text: &str, with: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (s, e) in find_all(re, text) {
-        out.push_str(&text[last..s]);
-        out.push_str(with);
-        last = e;
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// Replacement with ICU's `$1` template.
-pub(crate) fn replace_group1(re: &Regex, text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for caps in re.captures_iter(text).filter_map(Result::ok) {
-        let m = caps.get(0).expect("whole match");
-        out.push_str(&text[last..m.start()]);
-        if let Some(g) = caps.get(1) {
-            out.push_str(g.as_str());
-        }
-        last = m.end();
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
-/// `NSRegularExpression.escapedPattern(for:)` (the escaped characters differ, the meaning is the same).
-pub(crate) fn escape(s: &str) -> String {
-    fancy_regex::escape(s).into_owned()
+pub fn replace(expression: &Regex, text: &str, with: &str) -> String {
+    expression.replace_all(text, fancy_regex::NoExpand(with)).into_owned()
 }

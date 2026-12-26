@@ -1,7 +1,4 @@
-/**
- * Numbers, durations and dates, as the Swift app writes them (Formats.swift), in French and in English.
- * Pure functions: tested in tests/formats.test.ts.
- */
+/** Numbers, durations and dates, in French and in English. */
 import { isPlural, translate, type Lang, type MessageKey } from '../i18n';
 
 /** Non-breaking space (between a number and its unit). */

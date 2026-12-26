@@ -3,7 +3,7 @@ import * as F from '../src/lib/formats';
 
 const nb = F.NBSP;
 
-describe('formats (same results as Formats.swift)', () => {
+describe('formats', () => {
   it('counts with French and English separators', () => {
     expect(F.count('fr', 113707)).toBe('113\u202f707');
     expect(F.count('en', 113707)).toBe('113,707');

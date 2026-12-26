@@ -1,422 +1,327 @@
-//! Local, instant rules applied to every dictation, with or without AI (Swift `TextRules`).
+//! The local rules, applied at once to every dictation, with or without AI.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use fancy_regex::Regex;
-
-use crate::re::{self, S};
+use crate::re::{self, Regex};
 use crate::settings::{Snippet, WordFix};
 use crate::unicode as u;
 
-/// Sentences Whisper invents on silence or noise (video subtitles).
+/// Subtitles Whisper has read too many of, and writes on noise.
 static HALLUCINATIONS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"sous-titr(?:es|age|é)[^\n]{0,80}(?:amara|radio-canada|st' ?501|soci[ée]t[ée]|communaut[ée])[^\n]*",
         r"merci d'avoir regard[ée] (?:cette|la) vid[ée]o[ .!]*",
         r"thanks? (?:you )?for watching[ .!]*",
         r"abonnez-vous[^.\n]{0,40}cha[iî]ne[ .!]*",
-        // English (Plume 2): "Subtitles by the Amara.org community".
         r"subtitles by[^\n]{0,40}amara\.org[^\n]*",
     ]
-    .iter()
-    .map(|p| re::build(p, true).expect("valid pattern"))
-    .collect()
+    .map(re::rule)
+    .to_vec()
 });
 
-static FILLER: LazyLock<Regex> = LazyLock::new(|| {
-    // `uhm` is new in Plume 2 (English); `ehm`: how Whisper writes a hesitation in the middle of a pause.
-    re::build(
-        &format!(r"(?<![\p{{L}}\p{{N}}])(?:euh+m?|heu+|euhm|ehm+|hum+|hmm+|uh+m?|um+|erm)(?![\p{{L}}\p{{N}}])[,.…]*[{S}]*"),
-        true,
-    )
-    .expect("valid pattern")
-});
-
-static SPOKEN: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-    [
-        (r"[ \t]*\bnouveau paragraphe\b[.,:]?[ \t]*", "\n\n"),
-        (r"[ \t]*\bnew paragraph\b[.,:]?[ \t]*", "\n\n"),
-        (r"[ \t]*\b(?:à|a) la ligne\b(?![ \t]*\d)[.,:]?[ \t]*", "\n"),
-        (r"[ \t]*\bnouvelle ligne\b(?![ \t]*\d)[.,:]?[ \t]*", "\n"),
-        (r"[ \t]*\bnew line\b(?![ \t]*\d)[.,:]?[ \t]*", "\n"),
-    ]
-    .iter()
-    .map(|(p, r)| (re::build(p, true).expect("valid pattern"), *r))
-    .collect()
-});
-
-/// `removeHallucinations`.
 pub fn remove_hallucinations(text: &str) -> String {
-    let mut t = text.to_string();
-    for re in HALLUCINATIONS.iter() {
-        t = re::replace_literal(re, &t, "");
-    }
-    t
+    HALLUCINATIONS.iter().fold(text.to_string(), |text, rule| re::replace(rule, &text, ""))
 }
 
-/// Hesitations: Whisper removes most of them, this finishes the job.
+static FILLER: LazyLock<Regex> =
+    LazyLock::new(|| re::rule(r"(?<![\p{L}\p{N}])(?:euh+m?|heu+|euhm|ehm+|hum+|hmm+|uh+m?|um+|erm)(?![\p{L}\p{N}])[,.…]*\s*"));
+
 pub fn remove_fillers(text: &str) -> String {
-    let matches = re::find_all(&FILLER, text);
-    if matches.is_empty() {
-        return text.to_string();
+    if FILLER.is_match(text).unwrap_or(false) {
+        capitalize_sentences(&tidy(&re::replace(&FILLER, text, "")))
+    } else {
+        text.to_string()
     }
-    capitalize_sentences(&tidy(&re::replace_literal(&FILLER, text, "")))
 }
 
-/// Applies the dictionary's corrections: whole words, any case, spaces or hyphens between words.
+/// Writes the words of the dictionary's corrections.
 pub fn apply_fixes(text: &str, fixes: &[WordFix]) -> String {
-    let mut t = text.to_string();
-    for f in fixes {
-        let from = f.from.trim();
-        if from.is_empty() {
-            continue;
-        }
-        let words: Vec<String> = from.split([' ', '-']).filter(|w| !w.is_empty()).map(re::escape).collect();
-        let pattern = format!(r"(?<![\p{{L}}\p{{N}}]){}(?![\p{{L}}\p{{N}}])", words.join(&format!(r"[{S}\-]+")));
-        let Some(re) = re::cached(&pattern, true) else { continue };
-        t = re::replace_literal(&re, &t, &f.to);
-    }
-    t
+    let fixes = fixes.iter().filter(|fix| !fix.from.trim().is_empty());
+    fixes.fold(text.to_string(), |text, fix| re::replace(&re::words(fix.from.trim(), r"[\s-]+", re::literal), &text, &fix.to))
 }
 
-/// Spoken commands: « à la ligne », « nouveau paragraphe », "new line", "new paragraph".
+static SPOKEN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (r"[ \t]*\b(?:nouveau paragraphe|new paragraph)\b[.,:]?[ \t]*", "\n\n"),
+        // "à la ligne 12" speaks of a line.
+        (r"[ \t]*\b(?:(?:à|a) la ligne|nouvelle ligne|new line)\b(?![ \t]*\d)[.,:]?[ \t]*", "\n"),
+    ]
+    .map(|(pattern, with)| (re::rule(pattern), with))
+    .to_vec()
+});
+
 pub fn apply_spoken_commands(text: &str) -> String {
-    let mut t = text.to_string();
-    for (re, rep) in SPOKEN.iter() {
-        t = re::replace_literal(re, &t, rep);
-    }
-    capitalize_sentences(&t)
+    capitalize_sentences(&SPOKEN.iter().fold(text.to_string(), |text, (rule, with)| re::replace(rule, &text, with)))
 }
 
 // ── Voice shortcuts ──────────────────────────────────────────────────────────────────────────────────────────
 
-/// Replaces each trigger with a marker ⟦n⟧ the AI must leave alone; returns the table of markers.
+/// Puts a marker ⟦n⟧ in place of each shortcut, which the AI must leave alone. Returns the texts behind the markers.
 pub fn mask_snippets(text: &str, snippets: &[Snippet]) -> (String, BTreeMap<String, String>) {
-    let mut t = text.to_string();
-    let mut map = BTreeMap::new();
-    for s in snippets {
-        if s.trigger.trim().is_empty() {
-            continue;
-        }
-        let lowered = u::lowercased(&s.trigger);
-        let words: Vec<String> = lowered.split(' ').filter(|w| !w.is_empty()).map(fold_pattern).collect();
-        let pattern = format!(
-            r"(?<![\p{{L}}\p{{N}}]){}(?![\p{{L}}\p{{N}}])[.!]?",
-            words.join(&format!(r"[{S},.;:'’\-]+"))
-        );
-        let Some(re) = re::cached(&pattern, true) else { continue };
-        while let Some((start, end)) = re::first(&re, &t) {
-            let key = format!("⟦{}⟧", map.len() + 1);
-            map.insert(key.clone(), s.text.clone());
-            t.replace_range(start..end, &key);
+    let mut text = text.to_string();
+    let mut behind = BTreeMap::new();
+    for snippet in snippets.iter().filter(|s| !s.trigger.trim().is_empty()) {
+        let trigger = re::words(&snippet.trigger.to_lowercase(), r"[\s,.;:'’-]+", with_any_accent);
+        while let Ok(Some(found)) = trigger.find(&text) {
+            let end = found.end() + usize::from(text[found.end()..].starts_with(['.', '!']));
+            let marker = format!("⟦{}⟧", behind.len() + 1);
+            text.replace_range(found.start()..end, &marker);
+            behind.insert(marker, snippet.text.clone());
         }
     }
-    (t, map)
+    (text, behind)
 }
 
-pub fn unmask_snippets(text: &str, map: &BTreeMap<String, String>) -> String {
-    let mut t = text.to_string();
-    for (k, v) in map {
-        t = t.replace(k.as_str(), v);
+pub fn unmask_snippets(text: &str, behind: &BTreeMap<String, String>) -> String {
+    behind.iter().fold(text.to_string(), |text, (marker, snippet)| text.replace(marker, snippet))
+}
+
+fn with_any_accent(letter: char) -> String {
+    let plain = u::fold_diacritics(letter.encode_utf8(&mut [0; 4]));
+    match plain.as_str() {
+        "a" => "[aàâä]".into(),
+        "e" => "[eéèêë]".into(),
+        "i" => "[iîï]".into(),
+        "o" => "[oôö]".into(),
+        "u" => "[uùûü]".into(),
+        "c" => "[cç]".into(),
+        "y" => "[yÿ]".into(),
+        _ => re::literal(letter),
     }
-    t
-}
-
-/// A pattern that ignores accents: "e" also finds "é è ê ë".
-fn fold_pattern(word: &str) -> String {
-    let folded = u::fold_diacritics(word);
-    u::graphemes(&folded)
-        .map(|g| match g {
-            "a" => "[aàâä]".to_string(),
-            "e" => "[eéèêë]".to_string(),
-            "i" => "[iîï]".to_string(),
-            "o" => "[oôö]".to_string(),
-            "u" => "[uùûü]".to_string(),
-            "c" => "[cç]".to_string(),
-            "y" => "[yÿ]".to_string(),
-            other => re::escape(other),
-        })
-        .collect()
 }
 
 // ── Does the dictation need the AI? ──────────────────────────────────────────────────────────────────────────
 
-/// Signs that a dictation needs the AI in the faithful tone: a self-correction, a list, tics, repeated words.
-/// Without them Whisper's text is already clean: about 2 s of waiting saved.
+/// Signs that the person corrects themselves, or hesitates.
 static AI_CUES: LazyLock<Regex> = LazyLock::new(|| {
-    // `scratch that`, `let me rephrase`, `or rather`: English, new in Plume 2.
-    re::build(
-        r"(?<![\p{L}])(non,? pardon|pardon|je veux dire|plutôt|attends|non non|je reprends|je recommence|correction|i mean|actually|sorry|wait|premièrement|deuxièmement|firstly|secondly|ben|bah|bref|scratch that|let me rephrase|or rather)(?![\p{L}])",
-        true,
-    )
-    .expect("valid pattern")
+    re::rule(r"(?<![\p{L}])(non,? pardon|pardon|je veux dire|plutôt|attends|non non|je reprends|je recommence|correction|i mean|actually|sorry|wait|premièrement|deuxièmement|firstly|secondly|ben|bah|bref|scratch that|let me rephrase|or rather)(?![\p{L}])")
 });
 
-static LETTER_RUN: LazyLock<Regex> = LazyLock::new(|| re::build(r"\p{L}+", false).expect("valid pattern"));
-static STARTS_WITH_LETTER: LazyLock<Regex> = LazyLock::new(|| re::build(r"^\p{L}", false).expect("valid pattern"));
-
-/// `(?<![\p{L}])(\p{L}{2,})[\s,]+\1(?![\p{L}])`, case-insensitive: a word said twice in a row.
-/// `fancy-regex` compares back-references with their case, ICU without: this is the same search by hand.
-/// The group can only be a whole run of letters (the look-behind and the separators that must follow it say so).
-fn has_repeated_word(text: &str) -> bool {
-    let is_sep = |c: char| c == ',' || matches!(c, '\t' | '\n' | '\x0C' | '\r') || is_unicode_z(c);
-    for (start, end) in re::find_all(&LETTER_RUN, text) {
-        let group = &text[start..end];
-        if group.chars().count() < 2 {
-            continue;
-        }
-        let after_group = &text[end..];
-        let seps: usize = after_group.chars().take_while(|&c| is_sep(c)).map(char::len_utf8).sum();
-        if seps == 0 {
-            continue;
-        }
-        let rest = &after_group[seps..];
-        if let Some(len) = match_backref_ci(rest, group) {
-            if !STARTS_WITH_LETTER.is_match(&rest[len..]).unwrap_or(false) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_unicode_z(c: char) -> bool {
-    matches!(c, ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}' | '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}')
-}
-
-/// Case-insensitive backreference: `text` starts with `group`, compared character by character with simple case
-/// folding (as ICU compares a back-reference under `caseInsensitive`). Returns the length matched in `text`.
-fn match_backref_ci(text: &str, group: &str) -> Option<usize> {
-    let mut it = text.char_indices();
-    let mut end = 0;
-    for g in group.chars() {
-        let (i, c) = it.next()?;
-        if !chars_eq_ci(g, c) {
-            return None;
-        }
-        end = i + c.len_utf8();
-    }
-    Some(end)
-}
-
-fn chars_eq_ci(a: char, b: char) -> bool {
-    if a == b {
-        return true;
-    }
-    let la: Vec<char> = a.to_lowercase().collect();
-    let lb: Vec<char> = b.to_lowercase().collect();
-    if la == lb {
-        return true;
-    }
-    let ua: Vec<char> = a.to_uppercase().collect();
-    let ub: Vec<char> = b.to_uppercase().collect();
-    ua == ub
-}
-
-/// Does the dictation need the AI clean-up in the faithful tone?
+/// A text without any of these signs is clean enough, and written at once.
 pub fn needs_ai(text: &str) -> bool {
-    if re::first(&AI_CUES, text).is_some() || has_repeated_word(text) {
-        return true;
-    }
-    words(text).len() > 90 // long: the AI splits it into paragraphs
+    AI_CUES.is_match(text).unwrap_or(false) || repeats_a_word(text) || words(text).len() > 90
+}
+
+fn repeats_a_word(text: &str) -> bool {
+    let words: Vec<String> = text.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+    words.windows(2).any(|pair| {
+        let is_word = pair[0].chars().count() >= 2 && pair[0].chars().all(char::is_alphabetic);
+        is_word && pair[1].trim_end_matches(|c: char| !c.is_alphabetic()) == pair[0]
+    })
 }
 
 // ── Lists ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-const ORDINALS: [[&str; 2]; 6] = [
-    ["premièrement", "firstly"],
-    ["deuxièmement", "secondly"],
-    ["troisièmement", "thirdly"],
-    ["quatrièmement", "fourthly"],
-    ["cinquièmement", "fifthly"],
-    ["sixièmement", "sixthly"],
-];
-
-static ORDINAL_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    ORDINALS
-        .iter()
-        .map(|alts| re::build(&format!(r"(?<![\p{{L}}])({})(?![\p{{L}}])", alts.join("|")), true).expect("valid pattern"))
-        .collect()
+static ORDINALS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    ["premièrement|firstly", "deuxièmement|secondly", "troisièmement|thirdly", "quatrièmement|fourthly", "cinquièmement|fifthly", "sixièmement|sixthly"]
+        .map(|words| re::rule(&format!(r"(?<!\p{{L}})(?:{words})(?!\p{{L}})")))
+        .to_vec()
 });
 
-static SENTENCE_STOP: LazyLock<Regex> =
-    LazyLock::new(|| re::build(&format!(r"[.!?][{S}]+"), false).expect("valid pattern"));
-
-static LIST_LINE: LazyLock<Regex> =
-    LazyLock::new(|| re::build(&format!(r"^(\d+\.|-)[{S}]+"), false).expect("valid pattern"));
-
-fn clean_item(s: &str) -> String {
-    let mut t = s.trim_matches(|c| " ,;:.\n\t".contains(c)).to_string();
-    if u::lowercased(&t).ends_with(" et") {
-        t = drop_last_graphemes(&t, 3);
-    }
-    if u::lowercased(&t).ends_with(" and") {
-        t = drop_last_graphemes(&t, 4);
-    }
-    let t = t.trim_matches(|c| " ,;:".contains(c));
-    u::capitalize_first(t)
-}
-
-fn drop_last_graphemes(s: &str, n: usize) -> String {
-    let count = u::count(s);
-    u::prefix(s, count.saturating_sub(n)).to_string()
-}
-
-/// "…three things: firstly milk, secondly eggs and thirdly bread." becomes a numbered list.
-/// A fixed rule (not the AI): the result no longer depends on a draw.
+/// "Three things: firstly milk, secondly eggs and thirdly bread." becomes a numbered list.
 pub fn format_lists(text: &str) -> String {
-    let mut marks: Vec<(usize, usize)> = vec![];
-    let mut from = 0;
-    for re_ord in ORDINAL_RES.iter() {
-        // Swift searched the range `from..<end`: the look-behind does not see before `from`.
-        let Some((s, e)) = re::first(re_ord, &text[from..]) else { break };
-        marks.push((from + s, from + e));
-        from += e;
+    let mut marks: Vec<(usize, usize)> = Vec::new();
+    for ordinal in ORDINALS.iter() {
+        let from = marks.last().map_or(0, |(_, end)| *end);
+        let Ok(Some(found)) = ordinal.find_from_pos(text, from) else { break };
+        marks.push((found.start(), found.end()));
     }
     if marks.len() < 2 {
         return normalize_list_lines(text);
     }
-    let mut intro = clean_item(&text[..marks[0].0]);
-    let mut items = vec![];
-    let mut tail = String::new();
-    for (i, m) in marks.iter().enumerate() {
-        let end = if i + 1 < marks.len() { marks[i + 1].0 } else { text.len() };
-        let mut segment = &text[m.1..end];
-        if i == marks.len() - 1 {
-            if let Some((s, e)) = re::first(&SENTENCE_STOP, segment) {
-                tail = segment[e..].trim().to_string();
-                segment = &segment[..s];
-            }
-        }
-        items.push(clean_item(segment));
-    }
+    let ends = marks.iter().skip(1).map(|(start, _)| *start).chain([text.len()]);
+    let mut items: Vec<&str> = marks.iter().zip(ends).map(|((_, start), end)| &text[*start..end]).collect();
+    // The last item stops at the end of its sentence. What follows is not in the list.
+    let last = items.pop().unwrap_or_default();
+    let stop = last.match_indices(['.', '!', '?']).map(|(at, _)| at).find(|at| last[at + 1..].starts_with(char::is_whitespace));
+    let (last, after) = stop.map_or((last, ""), |at| (&last[..at], last[at + 1..].trim()));
+    items.push(last);
+    let items: Vec<String> = items.into_iter().map(clean_item).collect();
     if items.iter().any(String::is_empty) {
         return text.to_string();
     }
-    if !intro.is_empty() && !intro.ends_with(':') {
-        intro.push_str(" :");
+    let mut out = clean_item(&text[..marks[0].0]);
+    if !out.is_empty() {
+        out.push_str(if out.ends_with(':') { "\n" } else { " :\n" });
     }
-    let mut out = if intro.is_empty() { String::new() } else { intro + "\n" };
-    out += &items.iter().enumerate().map(|(i, it)| format!("{}. {}", i + 1, it)).collect::<Vec<_>>().join("\n");
-    if !tail.is_empty() {
-        out += "\n\n";
-        out += &tail;
+    out += &items.iter().enumerate().map(|(i, item)| format!("{}. {item}", i + 1)).collect::<Vec<_>>().join("\n");
+    if !after.is_empty() {
+        out += &format!("\n\n{after}");
     }
     normalize_list_lines(&out)
 }
 
-/// The same look for every list, from the rule or from the AI: capital letter, no final punctuation.
+fn clean_item(item: &str) -> String {
+    let edges = |c: char| " ,;:.\n\t".contains(c);
+    let item = item.trim_matches(edges);
+    let lower = item.to_lowercase();
+    let item = if lower.ends_with(" et") { &item[..item.len() - 3] } else if lower.ends_with(" and") { &item[..item.len() - 4] } else { item };
+    u::capitalize_first(item.trim_matches(edges))
+}
+
+static LIST_LINE: LazyLock<Regex> = LazyLock::new(|| re::rule(r"^(?:\d+\.|-)\s+"));
+
+/// The same look for every list, from the rule above or from the AI: a capital first, no stop at the end.
 pub fn normalize_list_lines(text: &str) -> String {
-    text.split('\n')
-        .map(|line| {
-            let Some((_, e)) = re::first(&LIST_LINE, line) else { return line.to_string() };
-            let mut item = line[e..].trim().to_string();
-            loop {
-                let Some(last) = u::graphemes(&item).next_back() else { break };
-                if last == "." || last == ";" || last == "," || u::is_whitespace(last) {
-                    let n = item.len() - last.len();
-                    item.truncate(n);
-                } else {
-                    break;
-                }
-            }
-            format!("{}{}", &line[..e], u::capitalize_first(&item))
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let line = |line: &str| match LIST_LINE.find(line) {
+        Ok(Some(mark)) => {
+            let item = line[mark.end()..].trim_end_matches(|c: char| ".;,".contains(c) || c.is_whitespace());
+            mark.as_str().to_string() + &u::capitalize_first(item)
+        }
+        _ => line.to_string(),
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 // ── Layout ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-static TIDY: LazyLock<Vec<(Regex, bool, &'static str)>> = LazyLock::new(|| {
-    // (pattern, uses `$1`, literal replacement)
-    let p = |s: &str| re::build(s, false).expect("valid pattern");
-    vec![
-        (p(r"[ \t]{2,}"), false, " "),
-        (p(r"[ \t]+([,.])"), true, ""),
-        (p(r"([,.])\1+"), true, ""),
-        (p(&format!(r",[{S}]*([.!?])")), true, ""),
-        (p(&format!(r"^[{S}]*[,.;][{S}]*")), false, ""),
-        (p(r"\n[ \t]+"), false, "\n"),
-        (p(r"[ \t]+\n"), false, "\n"),
-        (p(r"\n{3,}"), false, "\n\n"),
+static TIDY: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
+    [
+        (r"[ \t]{2,}", " "),
+        (r"[ \t]+(?=[,.])", ""),
+        (r"([,.])(?=\1)", ""),
+        (r",\s*(?=[.!?])", ""),
+        (r"^\s*[,.;]\s*", ""),
+        (r"\n[ \t]+", "\n"),
+        (r"[ \t]+\n", "\n"),
+        (r"\n{3,}", "\n\n"),
     ]
+    .map(|(pattern, with)| (re::rule(pattern), with))
+    .to_vec()
 });
 
-/// Spaces, repeated punctuation, blank lines.
+/// Spaces, punctuation said twice, empty lines. A line break asked for at the end stays.
 pub fn tidy(text: &str) -> String {
-    let mut t = text.to_string();
-    for (re, group, rep) in TIDY.iter() {
-        t = if *group { re::replace_group1(re, &t) } else { re::replace_literal(re, &t, rep) };
-    }
-    t.trim_matches([' ', '\t']).to_string() // a line break asked for at the end stays
+    TIDY.iter().fold(text.to_string(), |text, (rule, with)| re::replace(rule, &text, with)).trim_matches([' ', '\t']).to_string()
 }
 
-/// Capital letter at the start of the text and after the end of a sentence or a line break.
-///
-/// Note: Swift builds a `Character` from the upper-cased letter and crashes when it is two characters ("ß" → "SS");
-/// here the letter is simply replaced by its upper case.
+/// A capital at the start of the text, of a line, and of each sentence.
 pub fn capitalize_sentences(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut cap_next = true;
-    let mut saw_end = false; // final punctuation seen: capitalise only if a space follows (not "example.com")
-    for c in u::graphemes(text) {
-        if c == "\n" {
-            cap_next = true;
-            saw_end = false;
-        } else if c == "." || c == "!" || c == "?" {
-            saw_end = true;
-            cap_next = false;
-        } else if u::is_whitespace(c) {
-            if saw_end {
-                cap_next = true;
+    let mut starts = true;
+    // A stop only ends a sentence when a space follows: not in "example.com".
+    let mut stopped = false;
+    for c in text.chars() {
+        match c {
+            '\n' => (starts, stopped) = (true, false),
+            '.' | '!' | '?' => (starts, stopped) = (false, true),
+            c if c.is_whitespace() => (starts, stopped) = (starts || stopped, false),
+            '-' | '«' | '"' | '*' => {}
+            c => {
+                if starts && c.is_alphabetic() {
+                    out.extend(c.to_uppercase());
+                    starts = false;
+                    continue;
+                }
+                (starts, stopped) = (false, false);
             }
-            saw_end = false;
-        } else if cap_next && u::is_letter(c) {
-            out.push_str(&c.to_uppercase());
-            cap_next = false;
-            continue;
-        } else if c != "-" && c != "«" && c != "\"" && c != "*" {
-            cap_next = false;
-            saw_end = false;
         }
-        out.push_str(c);
+        out.push(c);
     }
     out
 }
 
 /// Joins the chunks of a long dictation.
-pub fn join_chunks<S: AsRef<str>>(parts: &[S]) -> String {
+pub fn join_chunks<S: AsRef<str>>(chunks: &[S]) -> String {
     let mut out = String::new();
-    for p in parts.iter().map(|p| p.as_ref().trim_matches([' ', '\t'])) {
-        if p.is_empty() {
-            continue;
-        }
-        if out.is_empty() || u::graphemes(&out).next_back() == Some("\n") {
-            out.push_str(p);
-        } else {
+    for chunk in chunks.iter().map(|chunk| chunk.as_ref().trim_matches([' ', '\t'])).filter(|chunk| !chunk.is_empty()) {
+        if !out.is_empty() && !out.ends_with('\n') {
             out.push(' ');
-            out.push_str(p);
         }
+        out.push_str(chunk);
     }
     out.trim().to_string()
 }
 
-/// Words of a text: lower case, without accents, split on anything that is not a letter or a number.
+/// The words of a text, in lower case and without accents.
 pub fn words(text: &str) -> Vec<String> {
-    let folded = u::fold_diacritics(&u::lowercased(text));
-    let mut out = vec![];
-    let mut cur = String::new();
-    for g in u::graphemes(&folded) {
-        if u::is_letter(g) || u::is_number(g) {
-            cur.push_str(g);
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
+    let plain = u::fold_diacritics(&text.to_lowercase());
+    plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn hesitations_go() {
+        for (said, written) in [
+            ("Euh, tu peux venir ?", "Tu peux venir ?"),
+            ("Je pense, heu, que oui.", "Je pense, que oui."),
+            ("Uhm, can you come?", "Can you come?"),
+            ("I think, um, yes.", "I think, yes."),
+            ("C'est noté. Ehm... Bah ça dépend.", "C'est noté. Bah ça dépend."),
+            ("Le muhmm reste", "Le muhmm reste"),
+        ] {
+            assert_eq!(remove_fillers(said), written);
         }
     }
-    if !cur.is_empty() {
-        out.push(cur);
+
+    #[test]
+    fn corrections_replace_whole_words() {
+        let fixes = [WordFix::new("Meta ADS", "Meta Ads"), WordFix::new("Contosos", "Contoso"), WordFix::new(" ", "x")];
+        assert_eq!(apply_fixes("la campagne meta-ads de contosos", &fixes), "la campagne Meta Ads de Contoso");
+        assert_eq!(apply_fixes("les Contososiens", &fixes), "les Contososiens");
+        assert_eq!(apply_fixes("coûte 5 $1", &[WordFix::new("coûte", "$1")]), "$1 5 $1");
     }
-    out
+
+    #[test]
+    fn spoken_commands_break_lines() {
+        for (said, written) in [
+            ("Bonjour Nina, à la ligne. Ça va ?", "Bonjour Nina,\nÇa va ?"),
+            ("Regarde à la ligne 12 du fichier.", "Regarde à la ligne 12 du fichier."),
+            ("Fin. Nouveau paragraphe. Suite", "Fin.\n\nSuite"),
+            ("Hi Sam, new line. How are you?", "Hi Sam,\nHow are you?"),
+            ("Look at new line 12 of the file.", "Look at new line 12 of the file."),
+        ] {
+            assert_eq!(apply_spoken_commands(said), written);
+        }
+        assert_eq!(join_chunks(&["Bonjour.", " ", &tidy("Ça va ?\n"), "Oui."]), "Bonjour. Ça va ?\nOui.");
+        assert_eq!(capitalize_sentences("va sur contoso.fr. merci"), "Va sur contoso.fr. Merci");
+    }
+
+    #[test]
+    fn a_voice_shortcut_is_masked_then_written() {
+        let snippet = |trigger: &str, text: &str| Snippet { id: Uuid::new_v4(), trigger: trigger.into(), text: text.into() };
+        let (masked, behind) = mask_snippets("Envoie-le à Mon Adresse Mail. Merci", &[snippet("mon adresse mail", "a@b.c"), snippet("", "vide")]);
+        assert_eq!(masked, "Envoie-le à ⟦1⟧ Merci");
+        assert_eq!(unmask_snippets(&masked, &behind), "Envoie-le à a@b.c Merci");
+        assert_eq!(mask_snippets("ma societe", &[snippet("Ma société", "x")]).0, "⟦1⟧");
+    }
+
+    #[test]
+    fn what_needs_the_ai() {
+        for text in ["tu peux m'envoyer le devis demain, non pardon, lundi", "je je pense que oui", "send it tomorrow, scratch that, on Monday", "c'est très, très."] {
+            assert!(needs_ai(text), "{text}");
+        }
+        for text in ["Salut Nina, tu passes à quelle heure ce soir ?", "Ça marche, à demain.", "See you tomorrow at noon.", "Je préfère rather que non."] {
+            assert!(!needs_ai(text), "{text}");
+        }
+        assert!(needs_ai(&"mot autre ".repeat(50)));
+    }
+
+    #[test]
+    fn an_enumeration_becomes_a_list() {
+        for (said, written) in [
+            ("Il faut trois choses : premièrement les photos, deuxièmement le budget et troisièmement le suivi.", "Il faut trois choses :\n1. Les photos\n2. Le budget\n3. Le suivi"),
+            ("Courses : premièrement du lait, deuxièmement du pain. Merci", "Courses :\n1. Du lait\n2. Du pain\n\nMerci"),
+            ("Three things: firstly the photos and secondly the budget.", "Three things :\n1. The photos\n2. The budget"),
+            ("Premièrement oui. Ensuite non.", "Premièrement oui. Ensuite non."),
+            ("Trois choses :\n1. du lait.\n2. des œufs ;\n- le pain,", "Trois choses :\n1. Du lait\n2. Des œufs\n- Le pain"),
+        ] {
+            assert_eq!(format_lists(said), written);
+        }
+    }
+
+    #[test]
+    fn invented_subtitles_go() {
+        for text in ["Sous-titres réalisés par la communauté d'Amara.org", "Subtitles by the Amara.org community", "Merci d'avoir regardé cette vidéo !"] {
+            assert_eq!(remove_hallucinations(text), "", "{text}");
+        }
+        for text in ["Merci pour ton retour.", "Subtitles by Alice, thanks."] {
+            assert_eq!(remove_hallucinations(text), text);
+        }
+    }
 }

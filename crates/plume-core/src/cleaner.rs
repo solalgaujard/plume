@@ -1,47 +1,29 @@
-//! AI clean-up, the pure part: reading the model's reply, and the prompts (Swift `Cleaner`).
-//! The calls to the models belong to the engine.
+//! The AI clean-up, without the AI: what is asked, and how the reply is read.
 
 use crate::lang::Lang;
-use crate::settings::{Engine, Style};
+use crate::settings::Style;
 use crate::text_rules;
 use crate::unicode as u;
 
-/// The text between `<texte>` and `</texte>`; failing that, the reply without its prefixes and quotes.
-pub fn extract(s: &str) -> String {
-    if let Some(a) = s.find("<texte>") {
-        let after = a + "<texte>".len();
-        if let Some(b) = s[after..].find("</texte>") {
-            return s[after..after + b].trim().to_string();
+/// The text between `<texte>` and `</texte>`. Failing that, the reply without what models like to put around it.
+pub fn extract(reply: &str) -> String {
+    if let Some((text, _)) = reply.split_once("<texte>").and_then(|(_, rest)| rest.split_once("</texte>")) {
+        return text.trim().into();
+    }
+    let plain = reply.replace("<texte>", "").replace("</texte>", "");
+    let mut text = plain.trim();
+    for label in ["Texte corrigé :", "Texte corrigé:", "Texte transformé :", "Texte :", "Corrected text:", "Transformed text:"] {
+        text = text.strip_prefix(label).map_or(text, str::trim);
+    }
+    for (open, close) in [('"', '"'), ('«', '»'), ('“', '”')] {
+        if let Some(inside) = text.strip_prefix(open).and_then(|t| t.strip_suffix(close)).filter(|t| !t.contains(open)) {
+            text = inside.trim();
         }
     }
-    let replaced = s.replace("<texte>", "").replace("</texte>", "");
-    let mut t = replaced.trim().to_string();
-    // "Corrected text:" and "Transformed text:" are new in Plume 2 (English replies).
-    for prefix in ["Texte corrigé :", "Texte corrigé:", "Texte transformé :", "Texte :", "Corrected text:", "Transformed text:"] {
-        if t.starts_with(prefix) {
-            t = t[prefix.len()..].trim().to_string();
-        }
-    }
-    for (a, b) in [("\"", "\""), ("«", "»"), ("“", "”")] {
-        let count = u::count(&t);
-        let first = u::graphemes(&t).next();
-        let last = u::graphemes(&t).next_back();
-        if count > 2 && first == Some(a) && last == Some(b) {
-            let inner = &t[a.len()..t.len() - b.len()];
-            if !u::graphemes(inner).any(|g| g == a) {
-                t = inner.trim().to_string();
-            }
-        }
-    }
-    t
+    text.into()
 }
 
-/// A model able to really rephrase (Claude): wider guards and a second try.
-pub fn is_strong(engine: Engine) -> bool {
-    matches!(engine, Engine::ClaudeCode | Engine::Claude)
-}
-
-/// Token budget of a clean-up reply.
+/// The most a reply should take.
 pub fn max_tokens(text: &str) -> usize {
     (text_rules::words(text).len() * 5 + 300).min(4096)
 }
@@ -50,17 +32,17 @@ fn style_line(style: Style, lang: Lang) -> &'static str {
     match (style, lang) {
         (Style::Code, Lang::Fr) => "Contexte : prompt pour un assistant de code ou un terminal. Garde les termes techniques, noms de fichiers et commandes tels quels.",
         (Style::Chat, Lang::Fr) => "Contexte : message de discussion (WhatsApp, Slack). Ton naturel, phrases courtes. Pas de point final si le message tient en une phrase.",
-        (Style::Email, Lang::Fr) => "Contexte : email. Mets la formule d'appel sur sa propre ligne (« Bonjour Julien, »), puis des paragraphes courts séparés par une ligne vide. Si la personne dicte une formule de fin ou une signature, mets-la sur ses propres lignes ; n'en ajoute pas.",
+        (Style::Email, Lang::Fr) => "Contexte : email. Mets la formule d'appel sur sa propre ligne (« Bonjour Camille, »), puis des paragraphes courts séparés par une ligne vide. Si la personne dicte une formule de fin ou une signature, mets-la sur ses propres lignes ; n'en ajoute pas.",
         (Style::Neutral, _) => "",
         (Style::Code, Lang::En) => "Context: a prompt for a coding assistant or a terminal. Keep technical terms, file names and commands as they are.",
         (Style::Chat, Lang::En) => "Context: a chat message (WhatsApp, Slack). Natural tone, short sentences. No final period if the message is a single sentence.",
-        (Style::Email, Lang::En) => "Context: an email. Put the greeting on its own line (“Hi Julien,”), then short paragraphs separated by a blank line. If the person dictates a closing or a signature, put it on its own lines; do not add one.",
+        (Style::Email, Lang::En) => "Context: an email. Put the greeting on its own line (“Hi Camille,”), then short paragraphs separated by a blank line. If the person dictates a closing or a signature, put it on its own lines; do not add one.",
     }
 }
 
 const PLAIN_EXAMPLE_FR: &str = "Exemple
-Dictée : euh salut Zoe tu peux m'envoyer le devis demain, non pardon, lundi
-Texte corrigé : <texte>Salut Zoe, tu peux m'envoyer le devis lundi ?</texte>";
+Dictée : euh salut Nina tu peux m'envoyer le devis demain, non pardon, lundi
+Texte corrigé : <texte>Salut Nina, tu peux m'envoyer le devis lundi ?</texte>";
 
 const POLISH_EXAMPLE_FR: &str = "Exemple
 Dictée : ouais du coup salut Marc bon écoute on a toujours pas eu les photos, faudrait qu'on les ait avant jeudi sinon on peut pas avancer, tiens-moi au jus
@@ -71,8 +53,8 @@ Nous n'avons toujours pas reçu les photos. Il nous les faudrait avant jeudi, sa
 Tiens-moi au courant.</texte>";
 
 const PLAIN_EXAMPLE_EN: &str = "Example
-Dictation: um hi Zoe can you send me the quote tomorrow, no sorry, Monday
-Corrected text: <texte>Hi Zoe, can you send me the quote on Monday?</texte>";
+Dictation: um hi Nina can you send me the quote tomorrow, no sorry, Monday
+Corrected text: <texte>Hi Nina, can you send me the quote on Monday?</texte>";
 
 const POLISH_EXAMPLE_EN: &str = "Example
 Dictation: yeah so hi Mark look we still haven't got the photos, we'd need them before Thursday or we can't move forward, keep me posted
@@ -82,8 +64,7 @@ We still haven't received the photos. We would need them before Thursday, otherw
 
 Keep me posted.</texte>";
 
-/// System prompt of the clean-up. The French one is the Swift prompt word for word (tuned by hand on measurements);
-/// the English one is its faithful translation, for the other languages.
+/// The system prompt of the clean-up. `polish`: a professional tone, where the faithful one changes as little as it can.
 pub fn cleanup_prompt(vocabulary: &[String], style: Style, polish: bool, lang: Lang) -> String {
     let names = vocabulary.join(", ");
     let line = style_line(style, lang);
@@ -149,8 +130,7 @@ Reply only with the corrected text, between <texte> and </texte>, with nothing b
     }
 }
 
-/// User message of a clean-up call. `context`: app and window title (for the spelling of names);
-/// `previous`: the start of the dictation, already corrected (only its last 300 characters are sent).
+/// `context`: the app and its window, to spell names. `previous`: the start of the dictation, already clean.
 pub fn cleanup_user_message(text: &str, context: &str, previous: &str, lang: Lang) -> String {
     let mut user = String::new();
     match lang {
@@ -182,8 +162,7 @@ pub fn cleanup_user_message(text: &str, context: &str, previous: &str, lang: Lan
     user
 }
 
-/// Command mode: `(system, user)` prompts to transform the selection with a spoken instruction, or, without a
-/// selection, to write the text the instruction asks for.
+/// The command mode: the system and user prompts that transform the selection, or write what is asked without one.
 pub fn command_prompts(instruction: &str, selection: Option<&str>, lang: Lang) -> (String, String) {
     match (selection.filter(|s| !s.is_empty()), lang) {
         (Some(sel), Lang::Fr) => (
@@ -202,5 +181,33 @@ pub fn command_prompts(instruction: &str, selection: Option<&str>, lang: Lang) -
             "You write the text asked for by an instruction given out loud (a message, an email, a reply), in the language of the instruction. Informal and direct tone unless instructed otherwise. Reply only with the text to insert, between <texte> and </texte>, with no comment.".into(),
             format!("Instruction: {instruction}"),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_text_is_found_in_the_reply() {
+        for (reply, text) in [
+            ("Voici :\n<texte>Bonjour Camille,\n\nÀ jeudi.</texte>\nJ'espère que ça te va.", "Bonjour Camille,\n\nÀ jeudi."),
+            ("Texte corrigé : « Salut Nina »", "Salut Nina"),
+            ("Corrected text: “Hi Sam”", "Hi Sam"),
+            ("\"Oui\", dit-il, \"non\"", "\"Oui\", dit-il, \"non\""),
+        ] {
+            assert_eq!(extract(reply), text);
+        }
+    }
+
+    #[test]
+    fn the_prompt_carries_the_names_the_style_and_the_tone() {
+        let names = ["Claude".to_string(), "GitHub".into()];
+        let french = cleanup_prompt(&names, Style::Email, false, Lang::Fr);
+        assert!(french.contains("Orthographe exacte de ces noms : Claude, GitHub.\nContexte : email."));
+        assert!(french.contains("Ne reformule pas"));
+        let english = cleanup_prompt(&names, Style::Neutral, true, Lang::En);
+        assert!(english.contains("Exact spelling of these names: Claude, GitHub.") && english.contains("more professional tone"));
+        assert!(cleanup_user_message("salut", "Mail", "Bonjour", Lang::Fr).ends_with("Dictée : salut\nTexte corrigé :"));
     }
 }

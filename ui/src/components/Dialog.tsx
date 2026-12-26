@@ -1,5 +1,5 @@
 /**
- * Confirmation before a destructive action (the Swift app's confirmationDialog). A modal <dialog>: focus is held
+ * Confirmation before a destructive action. A modal <dialog>: focus is held
  * inside, Escape cancels, the safe button has the focus first.
  */
 import { useEffect, useRef } from 'react';

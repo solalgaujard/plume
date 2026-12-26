@@ -1,5 +1,5 @@
 /**
- * Icons drawn for Plume, in the spirit of the SF Symbols the Swift app used (same names), on a 20-point grid,
+ * Icons drawn for Plume, in the spirit of the SF Symbols, on a 20-point grid,
  * 1.5-point strokes with round ends. `fill` gives the filled variant (selected sidebar row).
  * Decorative by default (aria-hidden): the control that holds one carries the accessible name.
  */

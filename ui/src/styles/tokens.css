@@ -1,5 +1,5 @@
 /*
- * Plume's identity in the interface: paper, ink, saffron. Ported from Brand.swift.
+ * Plume's identity in the interface: paper, ink, saffron.
  *
  * Rules, so the interface stays Plume's and not a template:
  * - system glass for what moves you around (the sidebar), a notebook page for what you read: no card around a list,
@@ -59,7 +59,7 @@
   --negative-rgb: 176 58 58;
   --accent-rgb: 150 89 15;
 
-  /* Native controls, measured on the Swift app (segmented track, pop-up button, switch). */
+  /* Native controls, after those of macOS (segmented track, pop-up button, switch). */
   --control: #ebeae8;
   --control-selected: #cecdcb;
   --switch-off: #d7d6d4;

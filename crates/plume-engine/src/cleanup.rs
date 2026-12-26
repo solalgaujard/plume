@@ -65,14 +65,14 @@ pub fn clean(source: &dyn LlmSource, request: &CleanRequest) -> CleanOutcome {
     let settings = request.settings;
     let engine = settings.engine_for(request.style);
     let Some(llm) = source.llm(engine, settings) else {
-        let name = engine.short(request.interface);
+        let name = engine.name(request.interface);
         return CleanOutcome::Failed(request.interface.pick(&format!("moteur {name} indisponible"), &format!("engine {name} unavailable")).to_string());
     };
     let polish = settings.polish(request.style);
     let system = cleaner::cleanup_prompt(&settings.vocabulary, request.style, polish, request.spoken);
     let user = cleaner::cleanup_user_message(request.text, request.context, request.previous, request.spoken);
     let max_tokens = cleaner::max_tokens(request.text);
-    let strong = cleaner::is_strong(engine);
+    let strong = matches!(engine, Engine::ClaudeCode | Engine::Claude);
     let mut outcome = CleanOutcome::Failed("no attempt".into());
     // Claude is not deterministic: a second try when the first one is refused.
     for _ in 0..(if strong { 2 } else { 1 }) {
@@ -160,7 +160,6 @@ pub(crate) mod fakes {
 mod tests {
     use super::fakes::*;
     use super::*;
-    use plume_core::lang::Os;
 
     fn request<'a>(text: &'a str, settings: &'a Settings, style: Style) -> CleanRequest<'a> {
         CleanRequest { text, settings, style, context: "", previous: "", placeholders: &[], spoken: Lang::Fr, interface: Lang::Fr }
@@ -168,7 +167,7 @@ mod tests {
 
     #[test]
     fn an_accepted_reply_is_applied() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![Ok("<texte>Salut Marc, tu peux m'envoyer le devis lundi ?</texte>")]);
         let outcome = clean(&ScriptedSource(script.clone()), &request("euh salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Applied("Salut Marc, tu peux m'envoyer le devis lundi ?".into()));
@@ -178,7 +177,7 @@ mod tests {
 
     #[test]
     fn a_reply_that_answers_the_dictation_is_refused_then_retried() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![
             Ok("<texte>Bien sûr ! Voici une fonction qui calcule la TVA :\n```python\ndef tva(x): return x * 0.2\n```</texte>"),
             Ok("<texte>Écris une fonction qui calcule la TVA sur chaque commande.</texte>"),
@@ -190,7 +189,7 @@ mod tests {
 
     #[test]
     fn two_refusals_keep_the_reason() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![Ok("<texte></texte>"), Ok("<texte></texte>")]);
         let outcome = clean(&ScriptedSource(script), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Rejected("réponse vide".into()));
@@ -199,7 +198,7 @@ mod tests {
 
     #[test]
     fn a_failed_call_is_not_retried() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![Err(LlmError::Api("Claude Code: no answer".into())), Ok("<texte>jamais lu</texte>")]);
         let outcome = clean(&ScriptedSource(script.clone()), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Failed("Claude Code: no answer".into()));
@@ -208,9 +207,7 @@ mod tests {
 
     #[test]
     fn an_engine_that_is_off_fails_with_its_name() {
-        let mut settings = Settings::defaults_for(Os::MacOS);
-        settings.engine = Engine::Off;
-        settings.polish_engine = Engine::Off;
+        let settings = Settings { engine: Engine::Off, polish_engine: Engine::Off, ..Settings::default() };
         let script = ScriptedLlm::new(vec![]);
         let outcome = clean(&ScriptedSource(script), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert!(matches!(outcome, CleanOutcome::Failed(ref why) if why.starts_with("moteur ")), "{outcome:?}");
@@ -218,7 +215,7 @@ mod tests {
 
     #[test]
     fn the_prompt_follows_the_spoken_language() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![Ok("<texte>Hi Marc, can you send me the quote on Monday?</texte>")]);
         let mut r = request("um hi Marc can you send me the quote on Monday", &settings, Style::Chat);
         r.spoken = Lang::En;
@@ -229,7 +226,7 @@ mod tests {
 
     #[test]
     fn command_mode_uses_the_selection() {
-        let settings = Settings::defaults_for(Os::MacOS);
+        let settings = Settings::default();
         let script = ScriptedLlm::new(vec![Ok("<texte>Hello</texte>")]);
         let out = command(&ScriptedSource(script.clone()), "traduis en anglais", Some("Bonjour"), &settings, Lang::Fr);
         assert_eq!(out, Ok("Hello".into()));

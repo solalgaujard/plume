@@ -18,7 +18,7 @@ describe('history presentation (HistoryQuery, HistoryLayout)', () => {
   it('knows when the AI output was not kept', () => {
     expect(aiDiscarded(e({ ia: 'appliquée' }))).toBe(false);
     expect(aiDiscarded(e({ ia: 'écartée (réponse)' }))).toBe(true);
-    expect(aiDiscarded(e({ ia: null }))).toBe(false);
+    expect(aiDiscarded(e({}))).toBe(false);
   });
 
   it('filters on every word, without case or accents, in text, raw and app', () => {
@@ -77,7 +77,7 @@ describe('history presentation (HistoryQuery, HistoryLayout)', () => {
     expect(list.map((_, i) => namesApp(i, list))).toEqual([true, false, true, false]);
   });
 
-  it('sizes the correction box like the Swift app', () => {
+  it('sizes the correction box to the text', () => {
     expect(editorHeight('court')).toBe(84);
     expect(editorHeight('x'.repeat(72 * 4))).toBe(100);
     expect(editorHeight('a\n'.repeat(40))).toBe(320);

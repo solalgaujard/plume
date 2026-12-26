@@ -2,7 +2,6 @@
  * Options of the browser preview (mock engine only), read from the URL:
  *   ?data=courant|extreme|vide  &scenario=deplie|copie|edition|recherche|sans-resultat|corrections|essai|installation|message
  *   &page=home…  &platform=macos|windows  &glass=1  &lang=fr|en  &rows=1200 (length of the `extreme` history)
- * The same names as the Swift snapshot (`Dictee --snapshot`), so both renders can be compared.
  */
 import type { Page } from '../backend/contract';
 import type { DataSet } from '../backend/fixtures';

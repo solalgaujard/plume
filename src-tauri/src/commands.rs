@@ -1,94 +1,105 @@
-//! The commands the interface calls. Names, arguments and results are those of `ui/src/backend/contract.ts`.
-//! A command that fails rejects with a sentence in the interface language.
+//! What the interface can ask. Names, arguments and results are those of `ui/src/backend/contract.ts`; an error is a
+//! sentence shown as it is.
 
-use std::sync::Arc;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
-use plume_core::date::Timestamp;
+use chrono::{DateTime, Utc};
 use plume_core::history::HistoryEntry;
-use plume_core::learner;
-use plume_core::log::Level;
+use plume_core::log::{clock, recent, Entry};
 use plume_core::settings::{Settings, Style};
+use plume_core::learner;
 use plume_engine::cleanup::CleanOutcome;
 use plume_engine::models::Model;
 use plume_engine::session::{self, DictationContext};
-use plume_platform::{Hotkey, PermissionKind};
-use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use plume_platform::PermissionKind;
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
+use uuid::Uuid;
 
-use crate::controller::{self, tr, Msg};
-use crate::state::{lock, plume, Llms, Plume};
+use crate::controller::{self, Msg};
+use crate::glass::{self, PillShape};
+use crate::pill::Zone;
+use crate::state::{keycaps, lock, plume, Plume};
 
-type Reply<T = Value> = Result<T, String>;
+type Reply<T = ()> = Result<T, String>;
 
-pub fn launch_at_login(app: &AppHandle) -> bool {
-    app.autolaunch().is_enabled().unwrap_or(false)
+const GONE: &str = "this dictation is no longer in the history";
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Pane {
+    Microphone,
+    Accessibility,
+    Keyboard,
 }
 
-fn permission_kind(kind: &str) -> Reply<PermissionKind> {
-    match kind {
-        "microphone" => Ok(PermissionKind::Microphone),
-        "accessibility" => Ok(PermissionKind::Accessibility),
-        other => Err(format!("unknown permission {other}")),
-    }
-}
-
-fn uuid(id: &str) -> Reply<uuid::Uuid> {
-    plume_core::json::parse_uuid(id).ok_or_else(|| format!("unknown dictation {id}"))
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Folder {
+    Logs,
+    Recordings,
 }
 
 #[tauri::command]
 pub fn get_state(app: AppHandle) -> Value {
-    plume(&app).state_json()
-}
-
-/// Applies what a change of settings implies outside the settings file.
-fn settings_changed(plume: &Arc<Plume>, before: &Settings, after: &Settings) {
-    if before.hotkey != after.hotkey {
-        if let Some(listener) = lock(&plume.listener).as_ref() {
-            listener.set_hotkey(Hotkey::for_this_system(after.hotkey.raw()));
-        }
-        plume.send(Msg::HotkeyChanged);
-    }
-    if before.appearance != after.appearance {
-        if let Some(window) = plume.app.get_webview_window("main") {
-            crate::glass::apply_theme(&window, after.appearance.raw());
-        }
-    }
-    if before.idle_pill != after.idle_pill && !plume.pill.is_shown() {
-        plume.pill.rest(plume);
-    }
-    if before.language != after.language {
-        crate::setup::prepare(plume);
-    }
-    if before.interface_language != after.interface_language {
-        crate::tray::refresh(&plume.app);
-    }
-    plume.emit("settings_changed", after.to_json());
-    let _ = tauri::Emitter::emit_to(&plume.app, crate::pill::LABEL, "pill_config", pill_config(plume));
+    let plume = plume(&app);
+    json!({
+        "system": plume.system(),
+        "status": plume.status(),
+        "settings": *plume.settings(),
+        "history": lock(&plume.history).entries(),
+        "stats": plume.stats(),
+        "review": plume.review(),
+    })
 }
 
 #[tauri::command]
-pub fn update_settings(app: AppHandle, patch: Value) -> Reply {
+pub fn update_settings(app: AppHandle, patch: Map<String, Value>) -> Reply<Settings> {
     let plume = plume(&app);
     let before = plume.settings();
-    let mut merged = before.to_json();
-    if let (Some(target), Some(changes)) = (merged.as_object_mut(), patch.as_object()) {
-        for (key, value) in changes {
-            target.insert(key.clone(), value.clone());
+    plume.change_settings(|settings| settings.patched(patch).map(|patched| *settings = patched)).map_err(|error| error.to_string())?;
+    let after = plume.settings();
+    if before.hotkey != after.hotkey {
+        if let Some(listener) = lock(&plume.listener).as_ref() {
+            listener.set_hotkey(plume.hotkey());
+        }
+        lock(&plume.keys).reset();
+    }
+    if before.appearance != after.appearance {
+        if let Some(window) = app.get_webview_window("main") {
+            glass::apply_theme(&window, after.appearance);
         }
     }
-    let after = Settings::from_json(&merged, plume.os).ok_or_else(|| "these settings cannot be read".to_string())?;
-    lock(&plume.settings).set(after.clone());
-    settings_changed(&plume, &before, &after);
-    Ok(after.to_json())
+    if before.language != after.language {
+        crate::setup::prepare(&plume);
+    }
+    if before.interface_language != after.interface_language {
+        crate::tray::refresh(&app);
+    }
+    if before.idle_pill != after.idle_pill {
+        plume.send(Msg::Refresh);
+    }
+    let _ = app.emit_to(crate::pill::LABEL, "pill_config", pill_config(&plume));
+    Ok((*after).clone())
+}
+
+fn permission_of(pane: Pane) -> Option<PermissionKind> {
+    match pane {
+        Pane::Microphone => Some(PermissionKind::Microphone),
+        Pane::Accessibility => Some(PermissionKind::Accessibility),
+        Pane::Keyboard => None,
+    }
 }
 
 #[tauri::command]
-pub fn request_permission(app: AppHandle, kind: String) -> Reply<()> {
-    plume_platform::request_permission(permission_kind(&kind)?);
-    // The answer to a system prompt comes later: tell the interface when it does.
+pub fn request_permission(app: AppHandle, kind: Pane) {
+    if let Some(kind) = permission_of(kind) {
+        plume_platform::request_permission(kind);
+    }
+    // The person answers the system in their own time.
     let plume = plume(&app);
     std::thread::spawn(move || {
         for _ in 0..30 {
@@ -96,22 +107,14 @@ pub fn request_permission(app: AppHandle, kind: String) -> Reply<()> {
             plume.emit_status();
         }
     });
-    Ok(())
 }
 
 #[tauri::command]
-pub fn open_system_settings(pane: String) -> Reply<()> {
-    match pane.as_str() {
-        "microphone" => plume_platform::open_permission_settings(PermissionKind::Microphone),
-        "accessibility" => plume_platform::open_permission_settings(PermissionKind::Accessibility),
-        "keyboard" => {
-            if cfg!(target_os = "macos") {
-                let _ = std::process::Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension").spawn();
-            }
-        }
-        other => return Err(format!("unknown settings pane {other}")),
+pub fn open_system_settings(pane: Pane) {
+    match permission_of(pane) {
+        Some(kind) => plume_platform::open_permission_settings(kind),
+        None => drop(Command::new("/usr/bin/open").arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension").spawn()),
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -119,58 +122,45 @@ pub fn copy_text(text: String) {
     plume_platform::copy_to_clipboard(&text);
 }
 
-/// Pastes a text into the app that was in front before Plume: Plume steps aside, the previous app takes the
-/// keyboard back, then the text is inserted there.
+/// Plume steps aside, the app that was in front takes the keyboard back, and the text goes there.
 #[tauri::command]
 pub fn paste_text(app: AppHandle, text: String) {
-    let settings = plume(&app).settings();
     #[cfg(target_os = "macos")]
     let _ = app.hide();
     #[cfg(not(target_os = "macos"))]
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.minimize();
-    }
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(350));
-        controller::insert(&text, &settings);
-    });
+    let _ = app.get_webview_window("main").map(|window| window.minimize());
+    controller::insert_after(&plume(&app), text, Duration::from_millis(350));
 }
 
 #[tauri::command]
-pub fn correct_dictation(app: AppHandle, id: String, text: String) -> Reply {
+pub fn correct_dictation(app: AppHandle, id: Uuid, text: String) -> Reply<Value> {
     let plume = plume(&app);
-    let id = uuid(&id)?;
-    let old = lock(&plume.history).items().iter().find(|e| e.id == id).cloned().ok_or_else(|| "this dictation is no longer in the history".to_string())?;
-    lock(&plume.history).update(id, &text);
-    let fixes = learner::corrections(&old.text, &text, &plume_platform::is_ordinary_word);
-    let learned = if fixes.is_empty() { Vec::new() } else { lock(&plume.settings).learn(&fixes, "historique") };
-    if !learned.is_empty() {
-        plume.emit("settings_changed", plume.settings().to_json());
-    }
-    let entry = HistoryEntry { text, ..old }.to_json();
-    plume.emit("history_updated", entry.clone());
+    let before = lock(&plume.history).correct(id, &text).ok_or(GONE)?;
+    let corrections = learner::corrections(&before.text, &text, &plume_platform::is_ordinary_word);
+    let learned = plume.change_settings(|settings| settings.learn(&corrections, "historique", &plume_platform::is_ordinary_word));
+    let entry = HistoryEntry { text, ..before };
+    plume.emit("history_updated", &entry);
     crate::tray::refresh(&app);
-    Ok(json!({ "entry": entry, "learned": learned, "corrections": fixes.len() }))
+    Ok(json!({ "entry": entry, "learned": learned, "corrections": corrections.len() }))
 }
 
 #[tauri::command]
-pub fn remove_dictation(app: AppHandle, id: String) -> Reply {
+pub fn remove_dictation(app: AppHandle, id: Uuid) -> Reply<Value> {
     let plume = plume(&app);
-    let (_, index) = lock(&plume.history).remove(uuid(&id)?).ok_or_else(|| "this dictation is no longer in the history".to_string())?;
+    let (_, index) = lock(&plume.history).remove(id).ok_or(GONE)?;
     plume.emit("history_removed", json!({ "id": id }));
     crate::tray::refresh(&app);
     Ok(json!({ "index": index }))
 }
 
 #[tauri::command]
-pub fn restore_dictation(app: AppHandle, entry: Value, index: usize) -> Reply<()> {
+pub fn restore_dictation(app: AppHandle, entry: HistoryEntry, index: usize) {
     let plume = plume(&app);
-    let entry = HistoryEntry::from_json(&entry).ok_or_else(|| "this dictation cannot be read".to_string())?;
-    lock(&plume.history).restore(entry, index);
-    let all: Vec<Value> = lock(&plume.history).items().iter().map(|e| e.to_json()).collect();
-    plume.emit("history_reset", Value::Array(all));
+    let mut history = lock(&plume.history);
+    history.put_back(entry, index);
+    plume.emit("history_reset", history.entries());
+    drop(history);
     crate::tray::refresh(&app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -178,7 +168,7 @@ pub fn clear_history(app: AppHandle) {
     let plume = plume(&app);
     lock(&plume.history).clear();
     plume.emit("history_reset", json!([]));
-    plume.emit("stats_changed", plume.stats_json());
+    plume.emit("stats_changed", plume.stats());
     crate::tray::refresh(&app);
 }
 
@@ -188,151 +178,119 @@ pub fn run_review(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-pub fn review_action(app: AppHandle, id: String, action: String) -> Reply<()> {
-    crate::reviewer::act(&plume(&app), &id, &action)
+pub fn review_action(app: AppHandle, id: Uuid, action: crate::reviewer::Answer) -> Reply {
+    crate::reviewer::answer(&plume(&app), id, action)
 }
 
 #[tauri::command]
 pub fn unlearn(app: AppHandle, from: Option<String>, to: String) {
-    let plume = plume(&app);
-    lock(&plume.settings).unlearn(from.as_deref(), &to);
-    plume.emit("settings_changed", plume.settings().to_json());
+    plume(&app).change_settings(|settings| settings.unlearn(from.as_deref(), &to));
 }
 
-/// Runs the clean-up on a typed sentence with the current settings, as if it had been dictated in an app of
-/// this style.
+/// Cleans up a typed sentence as if it had been dictated in an app of this style.
 #[tauri::command(async)]
-pub fn try_cleanup(app: AppHandle, text: String, style: String) -> Reply {
+pub fn try_cleanup(app: AppHandle, text: String, style: Style) -> Value {
     let plume = plume(&app);
-    let style = Style::from_raw(&style).ok_or_else(|| format!("unknown style {style}"))?;
     let settings = plume.settings();
     let engine = settings.engine_for(style);
-    let ctx = DictationContext {
-        settings: settings.clone(),
-        style,
-        app_name: "Plume".into(),
-        app_id: String::new(),
-        command: false,
-        window_title: String::new(),
-        sid: "essai".into(),
-        interface: plume.lang(),
-    };
+    let interface = plume.lang();
+    let ctx = DictationContext { settings, style, app_name: "Plume".into(), app_id: String::new(), window_title: String::new(), sid: "essai".into(), interface };
     let started = Instant::now();
-    let (text, outcome) = session::process(&text, &ctx, "", &Llms { plume: Arc::downgrade(&plume) });
-    let (kind, detail) = match outcome {
+    let (text, outcome) = session::process(&text, &ctx, "", Some(&*plume));
+    let (outcome, detail) = match outcome {
         None => ("unused", None),
         Some(CleanOutcome::Applied(_)) => ("applied", None),
         Some(CleanOutcome::Rejected(why)) => ("discarded", Some(why)),
         Some(CleanOutcome::Failed(why)) => ("failed", Some(why)),
     };
-    Ok(json!({ "text": text, "seconds": started.elapsed().as_secs_f64(), "engine": engine.raw(), "outcome": kind, "detail": detail }))
+    json!({ "text": text, "seconds": started.elapsed().as_secs_f64(), "engine": engine, "outcome": outcome, "detail": detail })
 }
 
 #[tauri::command]
-pub fn set_api_key(app: AppHandle, key: String) -> Reply<()> {
+pub fn set_api_key(app: AppHandle, key: String) -> Reply {
     let plume = plume(&app);
-    plume.set_api_key(key.trim())?;
+    plume.set_api_key(key.trim()).map_err(|error| error.to_string())?;
     plume.emit_system();
     Ok(())
 }
 
+pub fn launch_at_login(app: &AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
 #[tauri::command]
-pub fn set_launch_at_login(app: AppHandle, on: bool) -> Reply<()> {
-    let manager = app.autolaunch();
-    if on { manager.enable() } else { manager.disable() }.map_err(|e| e.to_string())?;
+pub fn set_launch_at_login(app: AppHandle, on: bool) -> Reply {
+    let login = app.autolaunch();
+    if on { login.enable() } else { login.disable() }.map_err(|error| error.to_string())?;
     plume(&app).emit_system();
     Ok(())
 }
 
 #[tauri::command(async)]
 pub fn list_apps(app: AppHandle) -> Value {
-    let plume = plume(&app);
-    let settings = plume.settings();
-    let mut rules = serde_json::Map::new();
-    for rule in &settings.app_rules {
-        let info = plume_platform::app_info(&rule.bundle_id);
-        rules.insert(rule.bundle_id.clone(), json!({ "installed": info.is_some(), "icon": info.and_then(|i| i.icon) }));
-    }
-    let mut running: Vec<Value> = plume_platform::running_apps()
-        .into_iter()
-        .filter(|a| !settings.app_rules.iter().any(|r| r.bundle_id.eq_ignore_ascii_case(&a.id)))
-        .map(|a| json!({ "bundleID": a.id, "name": a.name, "icon": a.icon }))
+    let settings = plume(&app).settings();
+    let rules: Map<String, Value> = settings
+        .app_rules
+        .iter()
+        .map(|rule| {
+            let info = plume_platform::app_info(&rule.bundle_id);
+            (rule.bundle_id.clone(), json!({ "installed": info.is_some(), "icon": info.and_then(|info| info.icon) }))
+        })
         .collect();
-    running.sort_by_key(|a| a["name"].as_str().unwrap_or_default().to_lowercase());
+    let mut running = plume_platform::running_apps();
+    running.retain(|app| !settings.app_rules.iter().any(|rule| rule.bundle_id.eq_ignore_ascii_case(&app.id)));
+    running.sort_by_key(|app| app.name.to_lowercase());
+    let running: Vec<Value> = running.into_iter().map(|app| json!({ "bundleID": app.id, "name": app.name, "icon": app.icon })).collect();
     json!({ "rules": rules, "running": running })
+}
+
+fn a_week_ago() -> DateTime<Utc> {
+    Utc::now() - chrono::Duration::days(7)
 }
 
 #[tauri::command]
 pub fn get_diagnostics(app: AppHandle) -> Value {
     let plume = plume(&app);
-    let since = Timestamp::now().adding(-7.0 * 86_400.0);
-    let errors: Vec<Value> =
-        plume.log.recent(&[Level::Warning, Level::Error, Level::Fault], Some(since), 200).iter().map(|e| e.to_json()).collect();
-    let crashes = errors.iter().filter(|e| e["level"] == "fault").count();
-    json!({ "errors": errors, "crashes": crashes, "timings": lock(&plume.timings).iter().cloned().collect::<Vec<_>>() })
+    let problems = recent(&plume.paths.logs, log::Level::Warn, a_week_ago(), 200);
+    json!({
+        "problems": problems,
+        "crashes": problems.iter().filter(|entry| entry.msg == crate::CRASHED).count(),
+        "timings": *lock(&plume.timings),
+    })
 }
 
-/// The diagnostic report, to paste to whoever helps: versions, state, speed, recent errors. Never the text of
-/// a dictation.
-pub fn report(plume: &Plume) -> String {
-    let lang = plume.lang();
-    let status = plume.status_json();
-    let system = plume.system_json();
-    let settings = plume.settings();
+/// Everything that helps to find a problem, and never the text of a dictation.
+fn report(plume: &Plume) -> String {
+    let (lang, settings, status, system) = (plume.lang(), plume.settings(), plume.status(), plume.system());
+    let logs = &plume.paths.logs;
+    let model = Model::for_language(&settings.language).name();
     let mut lines = vec![
-        format!("Plume {} · {}", env!("CARGO_PKG_VERSION"), system["osVersion"].as_str().unwrap_or_default()),
-        format!("Transcription: {} · {}", Model::for_language(&settings.language).name(), lock(&plume.readiness).text(lang)),
+        format!("Plume {} · {}", env!("CARGO_PKG_VERSION"), plume_platform::os_version()),
+        format!("{}: {model} · {}", lang.pick("Transcription", "Transcription"), lock(&plume.readiness).text(lang)),
+        format!("{}: {} · {}: {}", lang.pick("Autorisations", "Permissions"), status["permissions"], lang.pick("écoute de la touche", "key listener"), status["hotkeyActive"]),
+        format!(
+            "{}: {:?} · {}: {} · {}: {:?} / {:?} · Claude Code: {}",
+            lang.pick("Touche", "Key"),
+            settings.hotkey,
+            lang.pick("langue", "language"),
+            settings.language,
+            lang.pick("IA", "AI"),
+            settings.engine,
+            settings.polish_engine,
+            system["claudeCode"]
+        ),
+        String::new(),
+        lang.pick("Dernières dictées (audio, transcription, IA, attente) :", "Last dictations (audio, transcription, AI, wait):").into(),
     ];
-    lines.push(format!("{}: {}", tr(lang, "Autorisations", "Permissions"), status["permissions"]));
-    lines.push(format!("{}: {}", tr(lang, "Écoute de la touche", "Key listener"), status["hotkeyActive"]));
-    lines.push(format!(
-        "{}: {} · {}: {} / {} · Claude Code: {}",
-        tr(lang, "Touche", "Key"),
-        settings.hotkey.raw(),
-        tr(lang, "IA", "AI"),
-        settings.engine.raw(),
-        settings.polish_engine.raw(),
-        system["claudeCode"]
-    ));
-    lines.push(format!("{}: {}", tr(lang, "Langue dictée", "Spoken language"), settings.language));
-    let history = lock(&plume.history);
-    lines.push(format!(
-        "{}: {} · {}: {:.2} s",
-        tr(lang, "Dictées gardées", "Dictations kept"),
-        history.items().len(),
-        tr(lang, "attente moyenne récente", "recent average wait"),
-        history.recent_latency()
-    ));
-    drop(history);
-    lines.push(String::new());
-    lines.push(tr(lang, "Temps par étape des dernières dictées (audio, transcription, IA, total) :", "Stage timings of the last dictations (audio, transcription, AI, total):").to_string());
-    for t in lock(&plume.timings).iter().take(10) {
-        let f = |key: &str| t[key].as_f64().unwrap_or(0.0);
-        lines.push(format!("  {:.0} s · {:.2} s · {:.2} s · {:.2} s", f("audio"), f("transcription"), f("ai"), f("total")));
-    }
-    lines.push(String::new());
-    lines.push(tr(lang, "Derniers temps de transcription :", "Last transcription times:").to_string());
-    let since = Timestamp::now().adding(-7.0 * 86_400.0);
-    for (ts, message) in transcription_steps(&plume.log.recent(&[Level::Debug, Level::Info], Some(since), 2_000), 14) {
-        lines.push(format!("  {ts} {message}"));
-    }
-    lines.push(String::new());
-    lines.push(tr(lang, "Dernières erreurs :", "Last errors:").to_string());
-    for entry in plume.log.recent(&[Level::Warning, Level::Error, Level::Fault], Some(since), 20) {
-        let entry = entry.to_json();
-        lines.push(format!("  {} [{}] {} {}", entry["ts"].as_str().unwrap_or_default(), entry["cat"].as_str().unwrap_or_default(), entry["msg"].as_str().unwrap_or_default(), entry["ctx"]));
-    }
+    lines.extend(lock(&plume.timings).iter().take(10).map(|t| format!("  {:.0} s · {:.2} s · {:.2} s · {:.2} s", t.audio, t.transcription, t.ai, t.total)));
+    let written = |entry: &Entry| format!("  {} [{}] {}", clock(entry.ts), entry.cat, entry.msg);
+    lines.extend([String::new(), lang.pick("Vitesse :", "Speed:").into()]);
+    let speed = recent(logs, log::Level::Debug, a_week_ago(), 2_000);
+    let about_speed = |entry: &&Entry| [" transcribed in ", " microphone open ", "speech model"].iter().any(|words| entry.msg.contains(words));
+    lines.extend(speed.iter().filter(about_speed).take(14).map(written));
+    lines.extend([String::new(), lang.pick("Derniers problèmes :", "Last problems:").into()]);
+    lines.extend(recent(logs, log::Level::Warn, a_week_ago(), 20).iter().map(written));
     lines.join("\n")
-}
-
-/// The log lines about speed: the opening of the microphone, the loading of the model, each transcription.
-fn transcription_steps(entries: &[plume_core::log::Entry], limit: usize) -> Vec<(String, String)> {
-    entries
-        .iter()
-        .filter(|e| [" transcribed in ", " microphone open ", "speech model loaded"].iter().any(|m| e.msg.contains(m)))
-        .take(limit)
-        .map(|e| (e.ts.clone(), e.msg.clone()))
-        .collect()
 }
 
 #[tauri::command]
@@ -340,52 +298,27 @@ pub fn copy_report(app: AppHandle) {
     plume_platform::copy_to_clipboard(&report(&plume(&app)));
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use plume_core::log::{Cat, Entry};
-
-    #[test]
-    fn the_report_keeps_the_lines_about_speed() {
-        let entry = |ts: &str, msg: &str| Entry { ts: ts.into(), level: Level::Debug, cat: Cat::App, msg: msg.into(), at: String::new(), ctx: None };
-        let log = [
-            entry("4", "dictation ab12cd: text inserted in com.apple.Notes (42 chars, waited 0.21s)"),
-            entry("3", "dictation ab12cd: 10.0s of audio transcribed in 0.11s"),
-            entry("2", "speech model loaded in 0.42s"),
-            entry("1", "dictation ab12cd started in com.apple.Notes (style Neutral, command false, hands-free false), microphone open after 90 ms"),
-        ];
-        let kept = |limit: usize| transcription_steps(&log, limit).into_iter().map(|(ts, _)| ts).collect::<Vec<_>>();
-        assert_eq!(kept(14), ["3", "2", "1"]);
-        assert_eq!(kept(2), ["3", "2"]);
-    }
-}
-
 #[tauri::command]
-pub fn open_folder(app: AppHandle, kind: String) -> Reply<()> {
+pub fn open_folder(app: AppHandle, kind: Folder) -> Reply {
     let plume = plume(&app);
-    let folder = match kind.as_str() {
-        "logs" => plume.paths.logs.clone(),
-        "recordings" => plume.recordings.dir().to_path_buf(),
-        other => return Err(format!("unknown folder {other}")),
+    let folder = match kind {
+        Folder::Logs => plume.paths.logs.as_path(),
+        Folder::Recordings => plume.recordings.dir(),
     };
-    let _ = std::fs::create_dir_all(&folder);
+    let _ = std::fs::create_dir_all(folder);
     let program = if cfg!(target_os = "macos") { "/usr/bin/open" } else { "explorer" };
-    std::process::Command::new(program).arg(&folder).spawn().map(|_| ()).map_err(|e| e.to_string())
+    Command::new(program).arg(folder).spawn().map(drop).map_err(|error| error.to_string())
 }
 
-// -------------------------------------------------------------------------------------------------------------
-// Pill
-// -------------------------------------------------------------------------------------------------------------
+// The pill
 
 fn pill_config(plume: &Plume) -> Value {
-    let settings = plume.settings();
-    let (keys, _) = Plume::hotkey_tokens(plume.hotkey());
     json!({
-        "glass": plume.glass(),
-        "hotkey": keys,
+        "glass": cfg!(target_os = "macos"),
+        "hotkey": keycaps(plume.hotkey()).0,
         "platform": if cfg!(target_os = "macos") { "macos" } else { "windows" },
         "locale": plume.locale,
-        "interfaceLanguage": settings.interface_language.raw(),
+        "interfaceLanguage": plume.settings().interface_language,
     })
 }
 
@@ -393,16 +326,16 @@ fn pill_config(plume: &Plume) -> Value {
 pub fn get_pill_state(app: AppHandle) -> Value {
     let plume = plume(&app);
     let mut state = pill_config(&plume);
-    state["phase"] = plume.pill.phase();
+    state["phase"] = json!(plume.pill.phase());
     state
 }
 
 #[tauri::command]
-pub fn pill_set_zones(app: AppHandle, zones: Value) {
-    plume(&app).pill.set_zones(&zones);
+pub fn pill_set_zones(app: AppHandle, zones: Vec<Zone>) {
+    plume(&app).pill.set_zones(zones);
 }
 
 #[tauri::command]
-pub fn pill_set_shape(app: AppHandle, shape: Value) {
-    crate::glass::set_pill_shape(&app, &shape);
+pub fn pill_set_shape(app: AppHandle, shape: PillShape) {
+    glass::set_pill_shape(&app, shape);
 }

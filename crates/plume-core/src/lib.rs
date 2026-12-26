@@ -1,23 +1,16 @@
-//! Plume core: pure logic shared by every platform, ported from the Swift app's `DicteeCore`.
-//!
-//! No global state, no operating system call beyond reading and writing files in folders the app passes in.
-//! Behaviour matches the Swift app (the tests port its self-test; a script compares both on real data).
-//! Labels shown to the user take a [`Lang`]; values written in files keep the Swift app's French strings.
+//! What Plume decides without a microphone, a system or a window.
 
 pub mod chunker;
 pub mod cleaner;
-pub mod date;
-pub mod dictation_policy;
-pub mod formats;
+pub mod defaults;
+mod files;
 pub mod guard;
 pub mod history;
 pub mod hotkey;
-pub mod json;
 pub mod lang;
 pub mod learner;
 pub mod log;
 pub mod names;
-pub mod persistence;
 mod re;
 pub mod review;
 pub mod settings;
@@ -25,5 +18,5 @@ pub mod stats;
 pub mod text_rules;
 pub mod unicode;
 
-pub use date::{Calendar, Timestamp};
-pub use lang::{Lang, Os};
+pub use files::write as write_file;
+pub use lang::Lang;

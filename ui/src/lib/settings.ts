@@ -4,7 +4,7 @@ export const STYLES: Style[] = ['code', 'chat', 'email', 'neutral'];
 export type Tone = 'none' | 'faithful' | 'polished';
 export const TONES: Tone[] = ['none', 'faithful', 'polished'];
 
-/** The tone of a style, read from `aiForStyle` and `polishForStyle` (Settings.tone(for:)). */
+/** The tone of a style, read from `aiForStyle` and `polishForStyle`. */
 export function toneFor(s: Settings, style: Style): Tone {
   if (s.aiForStyle[style] === false) return 'none';
   return s.polishForStyle[style] ? 'polished' : 'faithful';
@@ -25,7 +25,4 @@ export function toggledAppearance(current: Settings['appearance'], systemIsDark:
   return wantDark ? 'dark' : 'light';
 }
 
-/** New identifier, written as the engine writes them. */
-export function newId(): string {
-  return crypto.randomUUID().toUpperCase();
-}
+export const newId = (): string => crypto.randomUUID();

@@ -1,5 +1,5 @@
 /**
- * Screen-reader announcements (AccessibilityNotification.Announcement in the Swift app): one polite live region
+ * Screen-reader announcements: one polite live region
  * shared by the whole window.
  */
 import { useEffect, useState } from 'react';

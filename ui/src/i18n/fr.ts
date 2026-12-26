@@ -1,5 +1,5 @@
 /**
- * French texts: word for word those of the Swift app (informal "tu").
+ * French texts (informal "tu").
  * Placeholders: {name}. Pairs ending in `_one` / `_many` are plural forms (see `plural()`).
  */
 export const fr = {

@@ -160,7 +160,8 @@ fn sound(text: &str) -> Vec<Sound> {
 fn sound_word(word: &str, out: &mut Vec<Sound>) {
     use Sound::{Consonant as C, Vowel as V};
     // An accent on an "e" says how it sounds; the others say nothing here.
-    let letters: Vec<char> = u::lowercased(word)
+    let letters: Vec<char> = word
+        .to_lowercase()
         .chars()
         .flat_map(|c| match c {
             'é' | 'è' | 'ê' | 'ë' => vec!['é'],
@@ -196,9 +197,7 @@ fn sound_word(word: &str, out: &mut Vec<Sound>) {
             (&[V('w')], 2)
         } else if starts("oi") {
             (&[V('w'), V('a')], 2)
-        } else if starts("ai") || starts("ei") || starts("ay") || starts("ey") {
-            (&[V('é')], 2)
-        } else if i > 0 && (ends("er") || ends("et") || ends("ez") || ends("ee")) {
+        } else if ["ai", "ei", "ay", "ey"].into_iter().any(starts) || (i > 0 && ["er", "et", "ez", "ee"].into_iter().any(ends)) {
             (&[V('é')], 2)
         } else if i > 1 && (ends("e") || ends("es")) {
             (&[], 2)

@@ -1,5 +1,5 @@
 /**
- * The dictation pill (Overlay.swift): one shape that changes size from one state to the next instead of vanishing
+ * The dictation pill: one shape that changes size from one state to the next instead of vanishing
  * and coming back. At rest it is a line; under the mouse it opens to say what it does; while listening it carries
  * the voice. The size change is a spring without bounce that can be interrupted; the content cross-fades quickly.
  * The saffron dot of the logo is the witness: solid while Plume listens, a ring while it writes.
@@ -42,7 +42,6 @@ function contentKey(p: PillPhase): string {
 }
 
 export function Pill({ phase, hover, pressed, hotkey, levels, still = false, onZones, onShape }: PillProps) {
-  const { t } = useI18n();
   const root = useRef<HTMLDivElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
@@ -64,10 +63,10 @@ export function Pill({ phase, hover, pressed, hotkey, levels, still = false, onZ
       return { x: round(r.left - origin.left), y: round(r.top - origin.top), width: round(r.width), height: round(r.height) };
     };
     const zones: PillZone[] = [];
-    if (idle && startZone.current) zones.push({ action: 'start', rect: rect(startZone.current), label: t('pill.start') });
-    if (phase.kind === 'message' && shell.current) zones.push({ action: 'dismiss', rect: rect(shell.current), label: t('pill.dismissLabel') });
+    if (idle && startZone.current) zones.push({ action: 'start', rect: rect(startZone.current) });
+    if (phase.kind === 'message' && shell.current) zones.push({ action: 'dismiss', rect: rect(shell.current) });
     el.querySelectorAll<HTMLElement>('.pill-live [data-zone]').forEach((node) => {
-      zones.push({ action: node.dataset.zone as PillAction, rect: rect(node), label: node.getAttribute('aria-label') ?? '' });
+      zones.push({ action: node.dataset.zone as PillAction, rect: rect(node) });
     });
     const json = JSON.stringify(zones);
     if (json !== lastZones.current) {

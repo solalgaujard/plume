@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-log = "0.4"
+plume-core = { path = "../plume-core" }
+log.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = "0.25"

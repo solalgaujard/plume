@@ -1,77 +1,248 @@
-//! The history: its entries, the append-only journal (`history.jsonl`), search, days, and the store
-//! (Swift `History.swift`, `HistoryStore.swift`, and the history parts of `Formats.swift`).
+//! The history of dictations: a journal on disk (`history.jsonl`), one line per event, only ever added to.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{Map, Value};
+use chrono::{DateTime, Datelike, Local, Utc};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::date::{Calendar, Timestamp};
-use crate::formats;
-use crate::json::{self, JsonStyle};
-use crate::lang::Lang;
-use crate::log::Cat;
-use crate::persistence::{file_name, DataFolder, Persistence};
-use crate::stats::LifetimeStats;
-use crate::unicode as u;
+use crate::files;
+use crate::stats::Stats;
 
-/// What an entry is. The file keeps its original format: a cancelled or re-transcribed dictation is known by its engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an entry is, read from its `engine` and `command` fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Dictation,
     Command,
     Cancelled,
+    /// A recording transcribed again.
     Retranscription,
 }
 
-/// One dictation of the history (a line of `history.jsonl`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     pub id: Uuid,
-    pub date: Timestamp,
+    pub date: DateTime<Utc>,
+    /// The app it was dictated in.
     pub app: String,
+    /// What was heard, and what was written.
     pub raw: String,
     pub text: String,
+    /// Length of the audio, and wait between the end of speech and the text.
     pub seconds: f64,
     pub latency: f64,
     pub engine: String,
+    #[serde(default)]
     pub command: bool,
-    /// What the AI did: "appliquée", "écartée (…)", "en échec (…)"; `None`: the AI was not asked.
+    /// What the AI did: "appliquée", "écartée (…)", "en échec (…)". Nothing when it was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ia: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
     /// Identifier of the dictation in the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sid: Option<String>,
 }
 
 impl HistoryEntry {
-    /// Engine value that marks a cancelled dictation (a value of the file, not a label).
-    pub const CANCELLED_ENGINE: &'static str = "Annulée";
-    /// Engine value that marks a re-transcribed recording.
-    pub const RETRANSCRIPTION_ENGINE: &'static str = "Retranscription";
-    /// Prefix of `ia` when the AI's text was kept.
-    pub const AI_APPLIED: &'static str = "appliquée";
+    /// Values of `engine` that say what the entry is.
+    pub const CANCELLED: &'static str = "Annulée";
+    pub const RETRANSCRIPTION: &'static str = "Retranscription";
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        date: Timestamp,
-        app: impl Into<String>,
-        raw: impl Into<String>,
-        text: impl Into<String>,
-        seconds: f64,
-        latency: f64,
-        engine: impl Into<String>,
-    ) -> HistoryEntry {
+    pub fn kind(&self) -> Kind {
+        match self.engine.as_str() {
+            _ if self.command => Kind::Command,
+            Self::CANCELLED => Kind::Cancelled,
+            Self::RETRANSCRIPTION => Kind::Retranscription,
+            _ => Kind::Dictation,
+        }
+    }
+}
+
+/// A line of the journal. An entry written again further down replaces the first one, at its place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Line {
+    Entry(HistoryEntry),
+    Removed { id: Uuid, retiree: bool },
+}
+
+impl Line {
+    fn bytes(&self) -> Vec<u8> {
+        let mut line = serde_json::to_vec(self).unwrap_or_default();
+        line.push(b'\n');
+        line
+    }
+}
+
+/// What a journal holds.
+#[derive(Debug, Default)]
+struct Replay {
+    /// Oldest first.
+    entries: Vec<HistoryEntry>,
+    /// Lines that cannot be read: a crash cut the last one, or the file is damaged.
+    damaged: usize,
+    /// Lines that no longer serve.
+    dead: usize,
+}
+
+fn replay(data: &[u8]) -> Replay {
+    let mut entries: Vec<Option<HistoryEntry>> = Vec::new();
+    let mut places: HashMap<Uuid, usize> = HashMap::new();
+    let (mut lines, mut damaged) = (0, 0);
+    for line in data.split(|b| *b == b'\n').filter(|line| !line.trim_ascii().is_empty()) {
+        lines += 1;
+        match serde_json::from_slice(line) {
+            Ok(Line::Entry(entry)) => match places.get(&entry.id) {
+                Some(&place) => entries[place] = Some(entry),
+                None => {
+                    places.insert(entry.id, entries.len());
+                    entries.push(Some(entry));
+                }
+            },
+            Ok(Line::Removed { id, .. }) => {
+                if let Some(&place) = places.get(&id) {
+                    entries[place] = None;
+                }
+            }
+            Err(_) => damaged += 1,
+        }
+    }
+    let entries: Vec<HistoryEntry> = entries.into_iter().flatten().collect();
+    Replay { dead: lines - damaged - entries.len(), entries, damaged }
+}
+
+/// The history and its counters, in memory and on disk.
+#[derive(Debug)]
+pub struct History {
+    folder: PathBuf,
+    /// Most recent first.
+    entries: Vec<HistoryEntry>,
+    stats: Stats,
+}
+
+impl History {
+    const JOURNAL: &'static str = "history.jsonl";
+    const STATS: &'static str = "stats.json";
+    const ARCHIVES: &'static str = "archives";
+    /// Entries kept in memory. The older ones go to the archive of their month.
+    const LIMIT: usize = 5000;
+
+    pub fn open(folder: &Path) -> History {
+        let journal = folder.join(Self::JOURNAL);
+        let Replay { mut entries, damaged, dead } = replay(&fs::read(&journal).unwrap_or_default());
+        if damaged > 0 {
+            files::set_aside(&journal);
+        }
+        if damaged > 0 || dead > 500 {
+            files::write(&journal, &entries.iter().flat_map(|e| Line::Entry(e.clone()).bytes()).collect::<Vec<_>>());
+        }
+        entries.reverse();
+        let stats = fs::read(folder.join(Self::STATS)).ok().and_then(|data| serde_json::from_slice(&data).ok());
+        History { folder: folder.into(), stats: stats.unwrap_or_else(|| Stats::of(&entries)), entries }
+    }
+
+    /// Most recent first.
+    pub fn entries(&self) -> &[HistoryEntry] {
+        &self.entries
+    }
+
+    pub fn stats(&self) -> &Stats {
+        &self.stats
+    }
+
+    pub fn today(&self) -> Stats {
+        let day = |date: DateTime<Utc>| date.with_timezone(&Local).date_naive();
+        let today = day(Utc::now());
+        Stats::of(self.entries.iter().take_while(|entry| day(entry.date) == today))
+    }
+
+    pub fn find(&self, id: Uuid) -> Option<&HistoryEntry> {
+        self.entries.iter().find(|entry| entry.id == id)
+    }
+
+    /// The last dictation, to paste it again; a cancelled one too.
+    pub fn last_dictation(&self) -> Option<&HistoryEntry> {
+        self.entries.iter().find(|entry| !entry.command)
+    }
+
+    pub fn add(&mut self, entry: HistoryEntry) {
+        self.stats.add(&entry);
+        files::write(&self.folder.join(Self::STATS), &serde_json::to_vec_pretty(&self.stats).unwrap_or_default());
+        self.append(&Line::Entry(entry.clone()));
+        self.entries.insert(0, entry);
+        for old in self.entries.split_off(self.entries.len().min(Self::LIMIT)) {
+            if self.archive(&old) {
+                self.append(&Line::Removed { id: old.id, retiree: true });
+            }
+        }
+    }
+
+    /// Corrects the text of an entry. Returns the entry as it was.
+    pub fn correct(&mut self, id: Uuid, text: &str) -> Option<HistoryEntry> {
+        let entry = self.entries.iter_mut().find(|entry| entry.id == id)?;
+        let before = entry.clone();
+        entry.text = text.into();
+        let line = Line::Entry(entry.clone());
+        self.append(&line);
+        Some(before)
+    }
+
+    /// Returns the entry and its place, to put it back.
+    pub fn remove(&mut self, id: Uuid) -> Option<(HistoryEntry, usize)> {
+        let place = self.entries.iter().position(|entry| entry.id == id)?;
+        self.append(&Line::Removed { id, retiree: true });
+        Some((self.entries.remove(place), place))
+    }
+
+    pub fn put_back(&mut self, entry: HistoryEntry, place: usize) {
+        if self.find(entry.id).is_none() {
+            self.append(&Line::Entry(entry.clone()));
+            self.entries.insert(place.min(self.entries.len()), entry);
+        }
+    }
+
+    /// Erases every text, archives included. The counters stay: they are figures.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        files::write(&self.folder.join(Self::JOURNAL), b"");
+        let _ = fs::remove_dir_all(self.folder.join(Self::ARCHIVES));
+    }
+
+    fn append(&self, line: &Line) {
+        files::append(&self.folder.join(Self::JOURNAL), &line.bytes());
+    }
+
+    fn archive(&self, entry: &HistoryEntry) -> bool {
+        let archives = self.folder.join(Self::ARCHIVES);
+        let _ = fs::create_dir_all(&archives);
+        let date = entry.date.with_timezone(&Local);
+        files::append(&archives.join(format!("historique-{}-{:02}.jsonl", date.year(), date.month())), &Line::Entry(entry.clone()).bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder() -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("plume-history-{}", Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn entry(text: &str) -> HistoryEntry {
         HistoryEntry {
             id: Uuid::new_v4(),
-            date,
-            app: app.into(),
-            raw: raw.into(),
+            date: Utc::now(),
+            app: "Notes".into(),
+            raw: text.into(),
             text: text.into(),
-            seconds,
-            latency,
-            engine: engine.into(),
+            seconds: 2.0,
+            latency: 0.1,
+            engine: "Règles".into(),
             command: false,
             ia: None,
             style: None,
@@ -79,652 +250,75 @@ impl HistoryEntry {
         }
     }
 
-    /// Words of the text (separated by white space).
-    pub fn words(&self) -> usize {
-        let mut n = 0;
-        let mut in_word = false;
-        for g in u::graphemes(&self.text) {
-            if u::is_whitespace(g) {
-                in_word = false;
-            } else if !in_word {
-                in_word = true;
-                n += 1;
-            }
+    fn texts(history: &History) -> Vec<&str> {
+        history.entries().iter().map(|e| e.text.as_str()).collect()
+    }
+
+    #[test]
+    fn what_is_done_is_found_again_at_the_next_start() {
+        let folder = folder();
+        let mut history = History::open(&folder);
+        for text in ["un", "deux mots", "trois"] {
+            history.add(entry(text));
         }
-        n
+        let id = history.entries()[1].id;
+        assert_eq!(history.correct(id, "deux mots corrigés").unwrap().text, "deux mots");
+        let (removed, place) = history.remove(history.entries()[0].id).unwrap();
+        assert_eq!((removed.text.as_str(), place), ("trois", 0));
+        assert_eq!(texts(&History::open(&folder)), ["deux mots corrigés", "un"]);
+        history.put_back(removed.clone(), place);
+        history.put_back(removed, place);
+        let again = History::open(&folder);
+        assert_eq!(texts(&again), ["trois", "deux mots corrigés", "un"]);
+        assert_eq!((again.stats().dictations, again.stats().words), (3, 4));
+        assert_eq!(again.today().dictations, 3);
     }
 
-    pub fn kind(&self) -> Kind {
-        if self.command {
-            Kind::Command
-        } else if self.engine == Self::CANCELLED_ENGINE {
-            Kind::Cancelled
-        } else if self.engine == Self::RETRANSCRIPTION_ENGINE {
-            Kind::Retranscription
-        } else {
-            Kind::Dictation
+    #[test]
+    fn only_dictations_count() {
+        let cancelled = HistoryEntry { engine: HistoryEntry::CANCELLED.into(), ..entry("annulée") };
+        let command = HistoryEntry { command: true, ..entry("traduis") };
+        assert_eq!((cancelled.kind(), command.kind()), (Kind::Cancelled, Kind::Command));
+        let mut history = History::open(&folder());
+        for e in [entry("un deux"), cancelled, command] {
+            history.add(e);
         }
+        assert_eq!((history.stats().dictations, history.stats().words), (1, 2));
+        assert_eq!(history.last_dictation().unwrap().text, "annulée");
     }
 
-    /// Only inserted dictations count in the figures: not commands, cancelled ones or re-transcriptions.
-    pub fn counts_in_stats(&self) -> bool {
-        self.kind() == Kind::Dictation
+    #[test]
+    fn a_journal_cut_by_a_crash_keeps_its_other_lines() {
+        let folder = folder();
+        let mut history = History::open(&folder);
+        history.add(entry("gardée"));
+        files::append(&folder.join(History::JOURNAL), b"{\"id\":\"6F2A7C1E-0B1D-4C55");
+        assert_eq!(texts(&History::open(&folder)), ["gardée"]);
+        assert!(fs::read_dir(&folder).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("unreadable")));
+        history.add(entry("suivante"));
+        assert_eq!(texts(&History::open(&folder)), ["suivante", "gardée"]);
     }
 
-    /// The AI was asked but its output was not kept (refused by a guard, or failed).
-    pub fn ai_discarded(&self) -> bool {
-        self.ia.as_deref().is_some_and(|ia| !ia.starts_with(Self::AI_APPLIED))
+    #[test]
+    fn a_line_of_an_earlier_version_is_read() {
+        let line = r#"{"app":"Code","command":false,"date":"2026-12-03T01:29:43Z","engine":"Claude (abonnement)","ia":"appliquée","id":"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60","latency":0.6621450185775757,"raw":"voir https://a.b/c","seconds":1,"sid":"a1b2c3","style":"code","text":"Voir https://a.b/c.\n\"ok\""}"#;
+        let removed = r#"{"id":"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60","retiree":true}"#;
+        let read = replay(format!("{line}\r\n").as_bytes());
+        assert_eq!((read.entries[0].text.as_str(), read.damaged), ("Voir https://a.b/c.\n\"ok\"", 0));
+        assert!(replay(format!("{line}\n{removed}\n").as_bytes()).entries.is_empty());
     }
 
-    /// Title of a dictation in the menu: the time, then the start of the text; a cancelled one says so.
-    pub fn menu_title(&self, limit: usize, calendar: &Calendar, lang: Lang) -> String {
-        let flat_owned = self.text.replace('\n', " ");
-        let flat = flat_owned.trim();
-        let shown = if u::count(flat) > limit {
-            format!("{}…", u::prefix(flat, limit).trim())
-        } else {
-            flat.to_string()
-        };
-        let cancelled = if self.kind() == Kind::Cancelled { lang.pick("Annulée · ", "Cancelled · ") } else { "" };
-        format!("{}  {cancelled}{shown}", formats::time(self.date, calendar))
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("id".into(), Value::String(json::uuid_string(&self.id)));
-        m.insert("date".into(), json::date_value(self.date));
-        m.insert("app".into(), Value::String(self.app.clone()));
-        m.insert("raw".into(), Value::String(self.raw.clone()));
-        m.insert("text".into(), Value::String(self.text.clone()));
-        m.insert("seconds".into(), json::f64_value(self.seconds));
-        m.insert("latency".into(), json::f64_value(self.latency));
-        m.insert("engine".into(), Value::String(self.engine.clone()));
-        m.insert("command".into(), Value::Bool(self.command));
-        for (k, v) in [("ia", &self.ia), ("style", &self.style), ("sid", &self.sid)] {
-            if let Some(v) = v {
-                m.insert(k.into(), Value::String(v.clone()));
-            }
-        }
-        Value::Object(m)
-    }
-
-    /// Tolerant reading: a missing key takes its default (a missing or invalid `id` gets a new one, as in Swift);
-    /// only `date` is required.
-    pub fn from_json(v: &Value) -> Option<HistoryEntry> {
-        let m = v.as_object()?;
-        let opt_str = |k: &str| m.get(k).and_then(Value::as_str).map(str::to_string);
-        Some(HistoryEntry {
-            id: json::get_uuid(m, "id").unwrap_or_else(Uuid::new_v4),
-            date: json::get_date(m, "date")?,
-            app: opt_str("app").unwrap_or_default(),
-            raw: opt_str("raw").unwrap_or_default(),
-            text: opt_str("text").unwrap_or_default(),
-            seconds: json::get_f64(m, "seconds").unwrap_or(0.0),
-            latency: json::get_f64(m, "latency").unwrap_or(0.0),
-            engine: opt_str("engine").unwrap_or_default(),
-            command: json::get_bool(m, "command").unwrap_or(false),
-            ia: opt_str("ia"),
-            style: opt_str("style"),
-            sid: opt_str("sid"),
-        })
-    }
-
-    /// Reads a history file (a JSON list) entry by entry: a damaged entry does not lose the others.
-    /// `None` if the file is not a JSON list; otherwise the entries and the number left aside.
-    pub fn decode_list(data: &[u8]) -> Option<(Vec<HistoryEntry>, usize)> {
-        let v: Value = serde_json::from_slice(data).ok()?;
-        let list = v.as_array()?;
-        let entries: Vec<HistoryEntry> = list.iter().filter_map(HistoryEntry::from_json).collect();
-        let skipped = list.len() - entries.len();
-        Some((entries, skipped))
-    }
-
-    /// Encodes a list as the old `history.json` was (JSON list).
-    pub fn encode_list(entries: &[HistoryEntry]) -> String {
-        json::to_string(&Value::Array(entries.iter().map(HistoryEntry::to_json).collect()), JsonStyle::COMPACT)
-    }
-}
-
-impl serde::Serialize for HistoryEntry {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.to_json().serialize(s)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for HistoryEntry {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
-        HistoryEntry::from_json(&v).ok_or_else(|| serde::de::Error::custom("history entry: missing or invalid date"))
-    }
-}
-
-// ── Journal ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// An event of the journal.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Record {
-    Entry(HistoryEntry),
-    Removed(Uuid),
-}
-
-/// What reading a journal gives.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Replay {
-    /// The dictations kept, most recent first.
-    pub entries: Vec<HistoryEntry>,
-    /// Unreadable lines (end of file cut by a crash, damaged line): left aside, the others are kept.
-    pub skipped: usize,
-    /// Readable lines that no longer serve: removed dictations, replaced versions, removals.
-    pub dead: usize,
-    /// False if the file stops in the middle of a line: the next write must first start a new line.
-    pub ends_with_newline: bool,
-}
-
-/// The history file: one line per event, appended at the end. Two kinds of lines: a dictation (the same object as in
-/// the archives) or a removal (`{"id": …, "retiree": true}`). A dictation written again further down (corrected
-/// text, removal undone) replaces the previous one and keeps its place. Pure logic: bytes in, dictations out.
-pub struct HistoryJournal;
-
-impl HistoryJournal {
-    pub const FILE_NAME: &'static str = "history.jsonl";
-    /// The file before the journal: every dictation in one JSON list, most recent first.
-    pub const LEGACY_NAME: &'static str = "history.json";
-    /// Name under which the old file is kept once taken into the journal.
-    pub const LEGACY_KEPT_NAME: &'static str = "history.avant-journal.json";
-
-    /// The line of an event, newline included. JSON escapes the text's line breaks: one dictation, one line.
-    pub fn line(record: &Record) -> Vec<u8> {
-        let v = match record {
-            Record::Entry(e) => e.to_json(),
-            Record::Removed(id) => {
-                let mut m = Map::new();
-                m.insert("id".into(), Value::String(json::uuid_string(id)));
-                m.insert("retiree".into(), Value::Bool(true));
-                Value::Object(m)
-            }
-        };
-        let mut s = json::to_string(&v, JsonStyle::JOURNAL);
-        s.push('\n');
-        s.into_bytes()
-    }
-
-    /// Reads a journal from start to end.
-    pub fn replay(data: &[u8]) -> Replay {
-        let mut slots: Vec<Option<HistoryEntry>> = vec![];
-        let mut index: HashMap<Uuid, usize> = HashMap::new();
-        let mut skipped = 0;
-        let mut valid = 0;
-        for raw in data.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-            if raw.iter().all(|&b| b == b' ' || b == b'\r' || b == b'\t') {
-                continue;
-            }
-            let value: Option<Value> = serde_json::from_slice(raw).ok();
-            if let Some(id) = value.as_ref().and_then(tombstone) {
-                valid += 1;
-                if let Some(&i) = index.get(&id) {
-                    slots[i] = None;
-                }
-            } else if let Some(e) = value.as_ref().and_then(HistoryEntry::from_json) {
-                valid += 1;
-                if let Some(&i) = index.get(&e.id) {
-                    slots[i] = Some(e);
-                } else {
-                    index.insert(e.id, slots.len());
-                    slots.push(Some(e));
-                }
-            } else {
-                skipped += 1;
-            }
-        }
-        let entries: Vec<HistoryEntry> = slots.into_iter().rev().flatten().collect();
-        Replay {
-            dead: valid - entries.len(),
-            entries,
-            skipped,
-            ends_with_newline: data.last().is_none_or(|&b| b == b'\n'),
-        }
-    }
-
-    /// The shortest journal that says the same: one line per kept dictation, oldest first.
-    pub fn compacted(entries: &[HistoryEntry]) -> Vec<u8> {
-        entries.iter().rev().flat_map(|e| Self::line(&Record::Entry(e.clone()))).collect()
-    }
-
-    /// The journal is rewritten (at launch only) when dead lines weigh: more than 500, or more than the live ones.
-    pub fn needs_compaction(dead: usize, live: usize) -> bool {
-        dead > 500 || (dead > 50 && dead > live)
-    }
-
-    /// Taking the old file over: its dictations, then those of a journal already started. A dictation present on both
-    /// sides is kept once. `None` if the old file is not a JSON list.
-    pub fn merged(legacy: &[u8], journal: Option<&[u8]>) -> Option<(Vec<HistoryEntry>, usize)> {
-        let (old, old_skipped) = HistoryEntry::decode_list(legacy)?;
-        let Some(journal) = journal.filter(|j| !j.is_empty()) else { return Some((old, old_skipped)) };
-        let mut data = Self::compacted(&old);
-        data.extend_from_slice(journal);
-        let both = Self::replay(&data);
-        // Two files written at different times: only the date tells the order.
-        let mut indexed: Vec<(usize, HistoryEntry)> = both.entries.into_iter().enumerate().collect();
-        indexed.sort_by(|(ia, a), (ib, b)| {
-            b.date.0.partial_cmp(&a.date.0).unwrap_or(std::cmp::Ordering::Equal).then(ia.cmp(ib))
-        });
-        Some((indexed.into_iter().map(|(_, e)| e).collect(), old_skipped + both.skipped))
-    }
-}
-
-/// `{"id": …, "retiree": true}` (both keys required; `retiree` must be true).
-fn tombstone(v: &Value) -> Option<Uuid> {
-    let m = v.as_object()?;
-    let id = json::get_uuid(m, "id")?;
-    json::get_bool(m, "retiree")?.then_some(id)
-}
-
-// ── Search, days, layout ─────────────────────────────────────────────────────────────────────────────────────
-
-/// A day of the history, with its dictations (most recent first).
-#[derive(Debug, Clone, PartialEq)]
-pub struct HistoryDay {
-    pub day: Timestamp,
-    pub entries: Vec<HistoryEntry>,
-}
-
-impl HistoryDay {
-    /// Dictations inserted that day (not cancelled ones, commands or re-transcriptions), like the home figures.
-    pub fn counted(&self) -> usize {
-        self.entries.iter().filter(|e| e.counts_in_stats()).count()
-    }
-
-    pub fn words(&self) -> usize {
-        self.entries.iter().filter(|e| e.counts_in_stats()).map(HistoryEntry::words).sum()
-    }
-}
-
-pub struct HistoryQuery;
-
-/// `split(whereSeparator: { $0.isWhitespace })` on `Character`s.
-fn split_whitespace_graphemes(s: &str) -> Vec<String> {
-    let mut out = vec![];
-    let mut cur = String::new();
-    for g in u::graphemes(s) {
-        if u::is_whitespace(g) {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
-        } else {
-            cur.push_str(g);
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-impl HistoryQuery {
-    /// Dictations that contain every searched word (in the text, the raw text or the app name), without case or accents.
-    pub fn filter(items: &[HistoryEntry], search: &str, cancelled_only: bool) -> Vec<HistoryEntry> {
-        let folded_search = formats::folded(search);
-        let terms = split_whitespace_graphemes(&folded_search);
-        if terms.is_empty() && !cancelled_only {
-            return items.to_vec();
-        }
-        items
-            .iter()
-            .filter(|e| {
-                if cancelled_only && e.kind() != Kind::Cancelled {
-                    return false;
-                }
-                if terms.is_empty() {
-                    return true;
-                }
-                let hay = formats::folded(&format!("{}\n{}\n{}", e.text, e.raw, e.app));
-                terms.iter().all(|t| hay.contains(t.as_str()))
-            })
-            .cloned()
-            .collect()
-    }
-
-    /// Groups by day, in the order received (most recent first).
-    pub fn days(items: &[HistoryEntry], calendar: &Calendar) -> Vec<HistoryDay> {
-        let mut out: Vec<HistoryDay> = vec![];
-        for e in items {
-            let day = calendar.start_of_day(e.date);
-            match out.last_mut() {
-                Some(last) if last.day == day => last.entries.push(e.clone()),
-                _ => out.push(HistoryDay { day, entries: vec![e.clone()] }),
-            }
-        }
-        out
-    }
-}
-
-/// Measures of the History page that can be computed without an interface.
-pub struct HistoryLayout;
-
-impl HistoryLayout {
-    /// Height of the correction box: enough to read the text without scrolling, up to 320 points.
-    pub fn editor_height(text: &str) -> f64 {
-        let lines: i64 = text.split('\n').map(|l| ((u::count(l) as f64 / 72.0).ceil() as i64).max(1)).sum();
-        (lines as f64 * 20.0 + 20.0).clamp(84.0, 320.0)
-    }
-
-    /// The margin of a list of dictations names the app only at the top of the list, then when it changes.
-    pub fn names_app(index: usize, entries: &[HistoryEntry]) -> bool {
-        let Some(e) = entries.get(index) else { return false };
-        if e.app.is_empty() {
-            return false;
-        }
-        index == 0 || entries[index - 1].app != e.app
-    }
-}
-
-// ── Store ────────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// The history and the counters, in memory and on disk (Swift `HistoryStore`, without Combine nor a queue: writes
-/// happen when the method is called).
-#[derive(Debug)]
-pub struct HistoryStore {
-    items: Vec<HistoryEntry>,
-    stats: LifetimeStats,
-    /// Folder of the files; `None`: everything stays in memory (tests, previews).
-    folder: Option<PathBuf>,
-    persistence: Persistence,
-    /// Local calendar: names the monthly archives.
-    calendar: Calendar,
-}
-
-impl HistoryStore {
-    /// Dictations kept in the window. What leaves it goes to the month's archive: nothing is thrown away.
-    pub const LIMIT: usize = 5000;
-
-    /// In memory, with these dictations (counters computed from them unless given).
-    pub fn in_memory(items: Vec<HistoryEntry>, stats: Option<LifetimeStats>) -> HistoryStore {
-        let stats = stats.unwrap_or_else(|| {
-            let mut st = LifetimeStats::default();
-            for e in &items {
-                st.add(e);
-            }
-            st
-        });
-        HistoryStore { items, stats, folder: None, persistence: Persistence::read_only(), calendar: Calendar::utc() }
-    }
-
-    /// On disk. `calendar`: local time (names the monthly archives); `log_lines` gives the app log's lines, for the
-    /// first computation of the counters.
-    pub fn open(
-        folder: &Path,
-        persistence: Persistence,
-        calendar: Calendar,
-        log_lines: impl FnOnce() -> Vec<String>,
-    ) -> HistoryStore {
-        let mut store = HistoryStore {
-            items: vec![],
-            stats: LifetimeStats::default(),
-            folder: Some(folder.to_path_buf()),
-            persistence,
-            calendar,
-        };
-        store.load(folder);
-        let stats_file = folder.join(DataFolder::STATS);
-        match fs::read(&stats_file).ok().and_then(|d| LifetimeStats::decode(&d)) {
-            Some(st) => store.stats = st,
-            None => {
-                store.stats = LifetimeStats::seed(&store.items, &log_lines());
-                store.persistence.log().info(
-                    Cat::App,
-                    "Counters computed for the first time",
-                    &[("words", store.stats.words.to_string()), ("dictations", store.stats.dictations.to_string())],
-                );
-                store.save_stats();
-            }
-        }
-        store
-    }
-
-    pub fn items(&self) -> &[HistoryEntry] {
-        &self.items
-    }
-
-    pub fn stats(&self) -> &LifetimeStats {
-        &self.stats
-    }
-
-    fn journal_path(&self) -> Option<PathBuf> {
-        self.folder.as_ref().map(|f| f.join(HistoryJournal::FILE_NAME))
-    }
-
-    fn stats_path(&self) -> Option<PathBuf> {
-        self.folder.as_ref().map(|f| f.join(DataFolder::STATS))
-    }
-
-    pub fn archive_dir(&self) -> Option<PathBuf> {
-        self.folder.as_ref().map(|f| f.join(DataFolder::ARCHIVES))
-    }
-
-    fn load(&mut self, folder: &Path) {
-        let journal = folder.join(HistoryJournal::FILE_NAME);
-        let legacy = folder.join(HistoryJournal::LEGACY_NAME);
-        let journal_data = fs::read(&journal).ok();
-        if let Ok(legacy_data) = fs::read(&legacy) {
-            self.migrate(&legacy_data, journal_data.as_deref(), folder);
-            return;
-        }
-        let Some(journal_data) = journal_data else { return };
-        let read = HistoryJournal::replay(&journal_data);
-        self.items = read.entries.clone();
-        if self.persistence.is_read_only() {
-            return;
-        }
-        if read.skipped > 0 {
-            // Damaged lines: a copy of the file is kept before any rewrite.
-            let backup = folder.join(format!("history.illisible-{}.jsonl", Timestamp::now().0 as i64));
-            let _ = fs::copy(&journal, &backup);
-            self.persistence.log().error(
-                Cat::App,
-                "History partly unreadable: copy kept",
-                &[("copy", file_name(&backup)), ("read", self.items.len().to_string()), ("skipped", read.skipped.to_string())],
-            );
-        }
-        if read.skipped > 0 || HistoryJournal::needs_compaction(read.dead, read.entries.len()) {
-            if self.persistence.write(&HistoryJournal::compacted(&self.items), &journal) {
-                self.persistence.log().info(
-                    Cat::App,
-                    "History compacted",
-                    &[("dictations", self.items.len().to_string()), ("lines_removed", (read.dead + read.skipped).to_string())],
-                );
-            }
-        } else if !read.ends_with_newline {
-            self.persistence.append(b"\n", &journal);
-        }
-    }
-
-    /// Takes the old `history.json` into the journal. The old file is renamed only once the journal is written and
-    /// read back identical; at the slightest doubt it stays in place and the takeover starts again next launch.
-    fn migrate(&mut self, legacy_data: &[u8], journal_data: Option<&[u8]>, folder: &Path) {
-        let journal = folder.join(HistoryJournal::FILE_NAME);
-        let legacy = folder.join(HistoryJournal::LEGACY_NAME);
-        let Some((entries, skipped)) = HistoryJournal::merged(legacy_data, journal_data) else {
-            // Old file unreadable: put it aside as it is and go on with the journal if there is one.
-            self.items = journal_data.map(|d| HistoryJournal::replay(d).entries).unwrap_or_default();
-            if self.persistence.is_read_only() {
-                return;
-            }
-            let backup = folder.join(format!("history.illisible-{}.json", Timestamp::now().0 as i64));
-            let _ = fs::rename(&legacy, &backup);
-            self.persistence.log().error(Cat::App, "Old history unreadable: put aside", &[("copy", file_name(&backup))]);
-            return;
-        };
-        self.items = entries;
-        if self.persistence.is_read_only() {
-            return;
-        }
-        let data = HistoryJournal::compacted(&self.items);
-        let verified = self.persistence.write(&data, &journal)
-            && fs::read(&journal).map(|back| HistoryJournal::replay(&back).entries == self.items).unwrap_or(false);
-        if !verified {
-            self.persistence.log().error(
-                Cat::App,
-                "History takeover not verified: the old file stays in place",
-                &[("dictations", self.items.len().to_string())],
-            );
-            return;
-        }
-        let mut kept = folder.join(HistoryJournal::LEGACY_KEPT_NAME);
-        if kept.exists() {
-            kept = folder.join(format!("history.avant-journal-{}.json", Timestamp::now().0 as i64));
-        }
-        match fs::rename(&legacy, &kept) {
-            Ok(()) => self.persistence.log().info(
-                Cat::App,
-                "History taken into the journal",
-                &[
-                    ("dictations", self.items.len().to_string()),
-                    ("skipped", skipped.to_string()),
-                    ("old_file", file_name(&kept)),
-                ],
-            ),
-            Err(e) => self.persistence.log().error_with(Cat::App, "Old history not renamed", &e, &[]),
-        }
-    }
-
-    pub fn add(&mut self, e: HistoryEntry) {
-        self.items.insert(0, e.clone());
-        let mut lines = HistoryJournal::line(&Record::Entry(e.clone()));
-        if self.items.len() > Self::LIMIT {
-            let overflow: Vec<HistoryEntry> = self.items.split_off(Self::LIMIT);
-            self.archive(&overflow);
-            for old in &overflow {
-                lines.extend(HistoryJournal::line(&Record::Removed(old.id)));
-            }
-        }
-        self.stats.add(&e);
-        self.append(&lines);
-        self.save_stats();
-    }
-
-    /// Text corrected by hand in the history.
-    pub fn update(&mut self, id: Uuid, text: &str) {
-        let Some(i) = self.items.iter().position(|e| e.id == id) else { return };
-        self.items[i].text = text.to_string();
-        let line = HistoryJournal::line(&Record::Entry(self.items[i].clone()));
-        self.append(&line);
-    }
-
-    /// Removes a dictation from the history (its figures stay counted). Returns it and its place, to put it back.
-    pub fn remove(&mut self, id: Uuid) -> Option<(HistoryEntry, usize)> {
-        let i = self.items.iter().position(|e| e.id == id)?;
-        let e = self.items.remove(i);
-        self.append(&HistoryJournal::line(&Record::Removed(id)));
-        Some((e, i))
-    }
-
-    /// Puts a removed dictation back at its place (in the journal, its first line keeps it).
-    pub fn restore(&mut self, e: HistoryEntry, index: usize) {
-        if self.items.iter().any(|x| x.id == e.id) {
-            return;
-        }
-        let line = HistoryJournal::line(&Record::Entry(e.clone()));
-        self.items.insert(index.min(self.items.len()), e);
-        self.append(&line);
-    }
-
-    /// Erases the kept dictations, archives included. The counters stay: they are figures, not texts.
-    pub fn clear(&mut self) {
-        self.items.clear();
-        if self.persistence.is_read_only() {
-            return;
-        }
-        let (Some(journal), Some(archives)) = (self.journal_path(), self.archive_dir()) else { return };
-        self.persistence.write(b"", &journal);
-        let _ = fs::remove_dir_all(archives);
-    }
-
-    /// Writes are synchronous: nothing to wait for (kept for parity with Swift's `flush`).
-    pub fn flush(&self) {}
-
-    fn append(&self, lines: &[u8]) {
-        if self.persistence.is_read_only() || lines.is_empty() {
-            return;
-        }
-        if let Some(journal) = self.journal_path() {
-            self.persistence.append(lines, &journal);
-        }
-    }
-
-    fn save_stats(&self) {
-        if self.persistence.is_read_only() {
-            return;
-        }
-        if let Some(path) = self.stats_path() {
-            self.persistence.write(self.stats.to_json_string().as_bytes(), &path);
-        }
-    }
-
-    /// Dictations leaving the history are appended to their month's file, one per line.
-    fn archive(&self, entries: &[HistoryEntry]) {
-        if self.persistence.is_read_only() || entries.is_empty() {
-            return;
-        }
-        let Some(dir) = self.archive_dir() else { return };
-        let _ = fs::create_dir_all(&dir);
-        for e in entries {
-            let name = Self::archive_name(e.date, &self.calendar);
-            self.persistence.append(&HistoryJournal::line(&Record::Entry(e.clone())), &dir.join(name));
-        }
-    }
-
-    /// Name of the archive file of a date: "historique-2026-12.jsonl".
-    pub fn archive_name(date: Timestamp, calendar: &Calendar) -> String {
-        let c = calendar.components(date);
-        format!("historique-{:04}-{:02}.jsonl", c.year, c.month)
-    }
-
-    /// Today's figures, counted like the lifetime ones.
-    pub fn today(&self, now: Timestamp, calendar: &Calendar) -> LifetimeStats {
-        Self::stats_of(&self.items, now, calendar)
-    }
-
-    /// The figures of a day (the list goes from the most recent to the oldest).
-    pub fn stats_of(items: &[HistoryEntry], day: Timestamp, calendar: &Calendar) -> LifetimeStats {
-        let start = calendar.start_of_day(day);
-        let mut st = LifetimeStats::default();
-        for e in items {
-            if e.date < start {
-                break;
-            }
-            st.add(e);
-        }
-        st
-    }
-
-    /// Last dictation to paste again: the last dictation, cancelled included, commands excluded.
-    pub fn last_pasteable(&self) -> Option<&HistoryEntry> {
-        self.items.iter().find(|e| !e.command)
-    }
-
-    /// Average wait of the last inserted dictations.
-    pub fn recent_latency(&self) -> f64 {
-        let recent: Vec<f64> =
-            self.items.iter().filter(|e| e.kind() == Kind::Dictation && e.latency > 0.0).take(20).map(|e| e.latency).collect();
-        if recent.is_empty() {
-            0.0
-        } else {
-            recent.iter().sum::<f64>() / recent.len() as f64
-        }
-    }
-
-    pub fn stats_line(&self, lang: Lang) -> String {
-        match lang {
-            Lang::Fr => format!(
-                "{} mots dictés · {} gagnées",
-                formats::compact(self.stats.words, lang),
-                formats::saved(self.stats.saved_minutes())
-            ),
-            Lang::En => format!(
-                "{} words dictated · {} saved",
-                formats::compact(self.stats.words, lang),
-                formats::saved(self.stats.saved_minutes())
-            ),
-        }
+    #[test]
+    fn the_oldest_entries_go_to_the_archive_of_their_month() {
+        let folder = folder();
+        let mut history = History::open(&folder);
+        history.entries = (0..History::LIMIT).map(|_| entry("ancienne")).collect();
+        history.add(entry("nouvelle"));
+        assert_eq!(history.entries().len(), History::LIMIT);
+        let archive = fs::read_dir(folder.join(History::ARCHIVES)).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(fs::read_to_string(archive).unwrap().lines().count(), 1);
+        history.clear();
+        assert!(History::open(&folder).entries().is_empty() && !folder.join(History::ARCHIVES).exists());
+        assert_eq!(history.stats().dictations, 1);
     }
 }

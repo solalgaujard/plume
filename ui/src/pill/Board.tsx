@@ -1,7 +1,4 @@
-/**
- * Control board: every state of the pill, on a light and a dark background, without and with (simulated) glass.
- * Same states and same wave as OverlayBoard in the Swift app, for side-by-side screenshots.
- */
+/** Every state of the pill, on a light and a dark background, without and with (simulated) glass. */
 import type { PillAction, PillPhase } from '../backend/contract';
 import { I18nContext, makeI18n } from '../i18n';
 import { Pill } from './Pill';

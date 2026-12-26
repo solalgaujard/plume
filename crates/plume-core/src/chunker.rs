@@ -1,66 +1,62 @@
-//! Cutting long dictations at silences. 16 kHz mono samples.
+//! Cutting a long dictation at its silences.
 
 /// 30 ms at 16 kHz.
 const FRAME: usize = 480;
+/// Shortest silence to cut in, in frames.
+const SILENCE: usize = 12;
 
-/// Energy of a slice (root mean square).
-pub fn rms(s: &[f32]) -> f32 {
-    if s.is_empty() {
-        return 0.0;
-    }
-    let mut sum = 0.0f32;
-    for v in s {
-        sum += v * v;
-    }
-    (sum / s.len() as f32).sqrt()
+fn loudness(samples: &[f32]) -> f32 {
+    (samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
-/// Cut point in the middle of the longest silence of the zone `from..to`; failing that and if `force`, at the quietest
-/// moment. `None`: no cut.
-pub fn find_cut(s: &[f32], from: usize, to: usize, force: bool) -> Option<usize> {
-    if to.saturating_sub(from) <= FRAME * 20 || to < from {
-        return None;
-    }
-    let mut energies: Vec<f32> = vec![];
-    let mut i = from;
-    while i + FRAME <= to {
-        energies.push(rms(&s[i..i + FRAME]));
-        i += FRAME;
-    }
-    if energies.is_empty() {
-        return None;
-    }
-    let mut sorted = energies.clone();
+/// Where to cut `samples` between `from` and `to`: in the middle of the longest silence. Without one, nowhere, or at the
+/// quietest moment when `force` is set.
+pub fn find_cut(samples: &[f32], from: usize, to: usize, force: bool) -> Option<usize> {
+    let levels: Vec<f32> = samples.get(from..to)?.chunks_exact(FRAME).map(loudness).collect();
+    let mut sorted = levels.clone();
     sorted.sort_by(f32::total_cmp);
-    let floor = sorted[sorted.len() / 10];
-    let median = sorted[sorted.len() / 2];
-    // Background noise estimated on the quietest 10 %, but capped against the voice level: without the cap, speech
-    // with almost no pause raised the threshold until it cut in the middle of a word.
-    let threshold = (floor * 2.5f32).min(median * 0.35f32).max(0.004f32);
-    let mut best: Option<(usize, usize)> = None;
-    let mut run_start: Option<usize> = None;
-    for (k, &e) in energies.iter().enumerate() {
-        if e < threshold {
-            let start = *run_start.get_or_insert(k);
-            let len = k - start + 1;
-            if len >= 12 && len > best.map_or(0, |b| b.1) {
-                best = Some((start, len));
-            }
-        } else {
-            run_start = None;
+    let (floor, median) = (sorted.get(levels.len() / 10)?, sorted.get(levels.len() / 2)?);
+    // The noise of the room, from the quietest tenth. Capped by the voice: someone who never pauses would otherwise be
+    // cut in the middle of a word.
+    let silence = (floor * 2.5).min(median * 0.35).max(0.004);
+    let mut longest = 0..0;
+    let mut start = 0;
+    for (i, level) in levels.iter().enumerate() {
+        if *level >= silence {
+            start = i + 1;
+        } else if i + 1 - start > longest.len() {
+            longest = start..i + 1;
         }
     }
-    if let Some((start, len)) = best {
-        return Some(from + (start + len / 2) * FRAME);
+    if longest.len() >= SILENCE {
+        return Some(from + (longest.start + longest.len() / 2) * FRAME);
     }
-    if !force {
-        return None;
+    let quietest = levels.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map(|(i, _)| i)?;
+    force.then_some(from + quietest * FRAME + FRAME / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: usize = 16_000;
+
+    fn voice(seconds: usize) -> Vec<f32> {
+        (0..seconds * SECOND).map(|i| 0.3 * (i as f32 * 0.09).sin()).collect()
     }
-    let mut k = 0;
-    for (j, &e) in energies.iter().enumerate() {
-        if e < energies[k] {
-            k = j;
-        }
+
+    #[test]
+    fn the_cut_is_in_the_middle_of_the_silence() {
+        let audio = [voice(18), vec![0.0; SECOND / 2], voice(10)].concat();
+        let cut = find_cut(&audio, 14 * SECOND, audio.len(), false).unwrap() as f32 / SECOND as f32;
+        assert!((18.1..18.4).contains(&cut), "{cut}");
     }
-    Some(from + k * FRAME + FRAME / 2)
+
+    #[test]
+    fn a_voice_without_a_pause_is_only_cut_by_force() {
+        let audio = voice(30);
+        assert_eq!(find_cut(&audio, 14 * SECOND, audio.len(), false), None);
+        assert!(find_cut(&audio, 14 * SECOND, audio.len(), true).is_some());
+        assert_eq!(find_cut(&audio, 0, 100, true), None);
+    }
 }

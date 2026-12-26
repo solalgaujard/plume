@@ -24,63 +24,7 @@ mod unsupported;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 use unsupported as imp;
 
-/// The key held to dictate. Which ones exist depends on the system (`Hotkey::available`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Hotkey {
-    /// Fn / Globe (Mac).
-    Fn,
-    /// Right Option (Mac).
-    RightOption,
-    /// Right Command (Mac).
-    RightCommand,
-    /// Right Control (Mac and Windows).
-    RightControl,
-    /// Ctrl + Windows held together (Windows).
-    CtrlWin,
-}
-
-impl Hotkey {
-    /// The value stored in the settings.
-    pub fn key(self) -> &'static str {
-        match self {
-            Hotkey::Fn => "fn",
-            Hotkey::RightOption => "rightOption",
-            Hotkey::RightCommand => "rightCommand",
-            Hotkey::RightControl => "rightControl",
-            Hotkey::CtrlWin => "ctrlWin",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Hotkey> {
-        [Hotkey::Fn, Hotkey::RightOption, Hotkey::RightCommand, Hotkey::RightControl, Hotkey::CtrlWin]
-            .into_iter()
-            .find(|h| h.key() == key)
-    }
-
-    /// The dictation keys this system offers, the default first.
-    pub fn available() -> &'static [Hotkey] {
-        if cfg!(target_os = "macos") {
-            &[Hotkey::Fn, Hotkey::RightOption, Hotkey::RightCommand, Hotkey::RightControl]
-        } else {
-            &[Hotkey::CtrlWin, Hotkey::RightControl]
-        }
-    }
-
-    /// A key from the settings of another system falls back to this system's default.
-    pub fn for_this_system(key: &str) -> Hotkey {
-        Hotkey::from_key(key).filter(|h| Hotkey::available().contains(h)).unwrap_or(Hotkey::available()[0])
-    }
-}
-
-/// The keys the dictation logic cares about; everything else is `Other`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Key {
-    Space,
-    Escape,
-    /// The "paste the last dictation again" shortcut (Ctrl+Cmd+V on Mac, Alt+Shift+V on Windows).
-    PasteLast,
-    Other,
-}
+use plume_core::hotkey::{Hotkey, Key};
 
 /// What the listener reports. Positions are in screen coordinates from the top-left corner of the main
 /// screen, in the unit of `pointer_scale` (points on Mac, physical pixels on Windows).
@@ -309,24 +253,6 @@ pub fn needs_space(previous: char, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hotkey_keys_round_trip() {
-        for h in [Hotkey::Fn, Hotkey::RightOption, Hotkey::RightCommand, Hotkey::RightControl, Hotkey::CtrlWin] {
-            assert_eq!(Hotkey::from_key(h.key()), Some(h));
-        }
-    }
-
-    #[test]
-    fn a_key_from_another_system_falls_back_to_the_default() {
-        let default = Hotkey::available()[0];
-        assert_eq!(Hotkey::for_this_system("nonsense"), default);
-        assert_eq!(Hotkey::for_this_system("rightControl"), Hotkey::RightControl);
-        #[cfg(target_os = "macos")]
-        assert_eq!(Hotkey::for_this_system("ctrlWin"), Hotkey::Fn);
-        #[cfg(target_os = "windows")]
-        assert_eq!(Hotkey::for_this_system("fn"), Hotkey::CtrlWin);
-    }
 
     #[test]
     fn base64_matches_the_standard() {

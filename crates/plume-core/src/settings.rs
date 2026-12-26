@@ -1,99 +1,45 @@
-//! Settings (`settings.json`) and their parts, as the Swift app reads and writes them (Swift `Settings.swift`).
+//! The settings, kept in `settings.json`.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::date::Timestamp;
 use crate::hotkey::Hotkey;
-use crate::json::{self, get_bool, get_str, get_uuid, opt, JsonStyle};
-use crate::lang::{is_european, Lang, Os};
-use crate::learner;
-use crate::log::Cat;
-use crate::persistence::Persistence;
+use crate::lang::{is_european, Lang};
+use crate::learner::is_name_like;
+use crate::{defaults, files};
 
-macro_rules! string_enum {
-    ($(#[$meta:meta])* $name:ident { $($variant:ident = $raw:literal),+ $(,)? }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-        pub enum $name { $($variant),+ }
-        impl $name {
-            pub const ALL: &'static [$name] = &[$($name::$variant),+];
-            /// The value written in the JSON files.
-            pub fn raw(self) -> &'static str { match self { $($name::$variant => $raw),+ } }
-            pub fn from_raw(s: &str) -> Option<$name> { match s { $($raw => Some($name::$variant),)+ _ => None } }
-        }
-        impl serde::Serialize for $name {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> { s.serialize_str(self.raw()) }
-        }
-        impl<'de> serde::Deserialize<'de> for $name {
-            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-                let s = String::deserialize(d)?;
-                $name::from_raw(&s).ok_or_else(|| serde::de::Error::custom(format!("unknown value {s:?}")))
-            }
-        }
-    };
-}
-pub(crate) use string_enum;
-
-string_enum! {
-    /// Theme of the app: the system's, or a chosen one.
-    Appearance { System = "system", Light = "light", Dark = "dark" }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    System,
+    Light,
+    Dark,
 }
 
-impl Appearance {
-    pub fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Appearance::System => lang.pick("Système", "System"),
-            Appearance::Light => lang.pick("Clair", "Light"),
-            Appearance::Dark => lang.pick("Sombre", "Dark"),
-        }
-    }
-
-    /// The theme actually shown, given the system's.
-    pub fn is_dark(self, system_is_dark: bool) -> bool {
-        match self {
-            Appearance::System => system_is_dark,
-            Appearance::Light => false,
-            Appearance::Dark => true,
-        }
-    }
-
-    /// One-gesture toggle: switch to the other theme than the one shown. If that theme is the system's, go back to
-    /// "System" rather than freezing a choice.
-    pub fn toggled(self, system_is_dark: bool) -> Appearance {
-        let want_dark = !self.is_dark(system_is_dark);
-        if want_dark == system_is_dark {
-            return Appearance::System;
-        }
-        if want_dark {
-            Appearance::Dark
-        } else {
-            Appearance::Light
-        }
-    }
-}
-
-string_enum! {
-    /// AI clean-up engine. Apple Intelligence was removed on 2026-12-03: an old "apple" value reads as the default.
-    Engine { Off = "off", ClaudeCode = "claudeCode", Claude = "claude", Local = "local" }
+/// What cleans a text up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Engine {
+    /// The local rules only.
+    Off,
+    /// Claude through the Claude Code CLI, with the user's subscription.
+    ClaudeCode,
+    /// Claude through an API key.
+    Claude,
+    /// A model server on this machine.
+    Local,
 }
 
 impl Engine {
-    pub fn label(self, lang: Lang) -> &'static str {
+    pub fn name(self, lang: Lang) -> &'static str {
         match self {
-            Engine::Off => lang.pick("Sans IA (règles seulement)", "No AI (rules only)"),
-            Engine::ClaudeCode => lang.pick("Claude Haiku, par ton abonnement", "Claude Haiku, with your subscription"),
-            Engine::Claude => lang.pick("Claude Haiku, par clé API", "Claude Haiku, with an API key"),
-            Engine::Local => lang.pick("Modèle local (Ollama, LM Studio)", "Local model (Ollama, LM Studio)"),
-        }
-    }
-
-    pub fn short(self, lang: Lang) -> &'static str {
-        match self {
-            Engine::Off => lang.pick("Désactivé", "Off"),
+            Engine::Off => lang.pick("Règles", "Rules"),
             Engine::ClaudeCode => lang.pick("Claude (abonnement)", "Claude (subscription)"),
             Engine::Claude => lang.pick("Claude (clé API)", "Claude (API key)"),
             Engine::Local => lang.pick("Modèle local", "Local model"),
@@ -101,710 +47,329 @@ impl Engine {
     }
 }
 
-string_enum! {
-    /// Writing style, chosen from the app in front.
-    Style { Code = "code", Chat = "chat", Email = "email", Neutral = "neutral" }
+/// The kind of writing, from the app in front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Style {
+    Code,
+    Chat,
+    Email,
+    Neutral,
 }
 
-impl Style {
-    pub fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Style::Code => lang.pick("Code et IA (VS Code, terminal, Claude)", "Code and AI (VS Code, terminal, Claude)"),
-            Style::Chat => lang.pick("Messages (WhatsApp, Slack)", "Messages (WhatsApp, Slack)"),
-            Style::Email => lang.pick("Emails", "Emails"),
-            Style::Neutral => lang.pick("Neutre (le reste)", "Neutral (everything else)"),
-        }
-    }
-
-    pub fn short(self, lang: Lang) -> &'static str {
-        match self {
-            Style::Code => "Code",
-            Style::Chat => "Messages",
-            Style::Email => "Email",
-            Style::Neutral => lang.pick("Neutre", "Neutral"),
-        }
-    }
-
-    /// Name of the style, for the "AI and tone" page.
-    pub fn title(self, lang: Lang) -> &'static str {
-        match self {
-            Style::Code => lang.pick("Code et IA", "Code and AI"),
-            Style::Chat => "Messages",
-            Style::Email => "Emails",
-            Style::Neutral => lang.pick("Tout le reste", "Everything else"),
-        }
-    }
-
-    /// Example apps, for the "AI and tone" page.
-    pub fn examples(self, lang: Lang) -> &'static str {
-        match self {
-            Style::Code => "VS Code, terminal, Claude",
-            Style::Chat => "WhatsApp, Slack, Messages",
-            Style::Email => "Mail, Gmail, Outlook",
-            Style::Neutral => lang.pick("Notes, documents, navigateur", "Notes, documents, browser"),
-        }
-    }
-}
-
-/// What the AI does with a dictation, per style: nothing, a faithful clean-up, or a polished rewrite.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Tone {
-    None,
-    Faithful,
-    Polished,
-}
-
-impl Tone {
-    pub const ALL: &'static [Tone] = &[Tone::None, Tone::Faithful, Tone::Polished];
-
-    pub fn raw(self) -> &'static str {
-        match self {
-            Tone::None => "none",
-            Tone::Faithful => "faithful",
-            Tone::Polished => "polished",
-        }
-    }
-
-    pub fn label(self, lang: Lang) -> &'static str {
-        match self {
-            Tone::None => lang.pick("Sans IA", "No AI"),
-            Tone::Faithful => lang.pick("Fidèle", "Faithful"),
-            Tone::Polished => lang.pick("Plus pro", "More professional"),
-        }
-    }
-}
-
-string_enum! {
-    /// Language of the interface (new in Plume 2): the system's, or a chosen one.
-    InterfaceLanguage { System = "system", Fr = "fr", En = "en" }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InterfaceLanguage {
+    System,
+    Fr,
+    En,
 }
 
 impl InterfaceLanguage {
-    /// The language to show, given the system's locale (BCP 47, e.g. "fr-FR").
-    pub fn resolve(self, system_locale: &str) -> Lang {
+    /// The language to show, given the system's ("fr-FR").
+    pub fn resolve(self, locale: &str) -> Lang {
         match self {
-            InterfaceLanguage::System => Lang::from_locale(system_locale),
             InterfaceLanguage::Fr => Lang::Fr,
-            InterfaceLanguage::En => Lang::En,
+            InterfaceLanguage::System if locale.starts_with("fr") => Lang::Fr,
+            _ => Lang::En,
         }
     }
 }
 
-/// A correction of the dictionary.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A correction of the dictionary: written `to` whenever `from` is heard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WordFix {
     pub id: Uuid,
     pub from: String,
     pub to: String,
-    /// Learned automatically (retouch, history or review): can be undone.
+    /// Learned by Plume, so it can be forgotten; and how: "retouche", "historique", "revue".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learned: Option<bool>,
-    /// Where it was learned: "retouche", "historique", "revue".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }
 
 impl WordFix {
-    pub fn new(from: impl Into<String>, to: impl Into<String>, learned: Option<bool>, source: Option<String>) -> WordFix {
-        WordFix { id: Uuid::new_v4(), from: from.into(), to: to.into(), learned, source }
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("id".into(), Value::String(json::uuid_string(&self.id)));
-        m.insert("from".into(), Value::String(self.from.clone()));
-        m.insert("to".into(), Value::String(self.to.clone()));
-        if let Some(l) = self.learned {
-            m.insert("learned".into(), Value::Bool(l));
-        }
-        if let Some(s) = &self.source {
-            m.insert("source".into(), Value::String(s.clone()));
-        }
-        Value::Object(m)
-    }
-
-    /// Strict, like Swift's synthesized decoding: `id`, `from`, `to` required; `learned`, `source` optional.
-    pub fn from_json(v: &Value) -> Option<WordFix> {
-        let m = v.as_object()?;
-        Some(WordFix {
-            id: get_uuid(m, "id")?,
-            from: get_str(m, "from")?,
-            to: get_str(m, "to")?,
-            learned: opt(m, "learned", Value::as_bool).ok()?,
-            source: opt(m, "source", |v| v.as_str().map(str::to_string)).ok()?,
-        })
+    pub fn new(from: impl Into<String>, to: impl Into<String>) -> WordFix {
+        WordFix { id: Uuid::new_v4(), from: from.into(), to: to.into(), learned: None, source: None }
     }
 }
 
-/// A voice shortcut: a spoken trigger replaced by a text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// A voice shortcut: say the trigger, the text is written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snippet {
     pub id: Uuid,
     pub trigger: String,
     pub text: String,
 }
 
-impl Snippet {
-    pub fn new(trigger: impl Into<String>, text: impl Into<String>) -> Snippet {
-        Snippet { id: Uuid::new_v4(), trigger: trigger.into(), text: text.into() }
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("id".into(), Value::String(json::uuid_string(&self.id)));
-        m.insert("trigger".into(), Value::String(self.trigger.clone()));
-        m.insert("text".into(), Value::String(self.text.clone()));
-        Value::Object(m)
-    }
-
-    pub fn from_json(v: &Value) -> Option<Snippet> {
-        let m = v.as_object()?;
-        Some(Snippet { id: get_uuid(m, "id")?, trigger: get_str(m, "trigger")?, text: get_str(m, "text")? })
-    }
-}
-
-/// The style of an app. The JSON key stays `bundleID`; its value is an app identifier for the system: the bundle
-/// identifier on macOS, the executable name in lower case on Windows and Linux (`code.exe`, `code`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// The style of an app, known by its bundle identifier on macOS and by its program on Windows ("code.exe").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppRule {
     pub id: Uuid,
+    #[serde(rename = "bundleID")]
     pub bundle_id: String,
     pub name: String,
     pub style: Style,
 }
 
-impl AppRule {
-    pub fn new(bundle_id: impl Into<String>, name: impl Into<String>, style: Style) -> AppRule {
-        AppRule { id: Uuid::new_v4(), bundle_id: bundle_id.into(), name: name.into(), style }
-    }
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("id".into(), Value::String(json::uuid_string(&self.id)));
-        m.insert("bundleID".into(), Value::String(self.bundle_id.clone()));
-        m.insert("name".into(), Value::String(self.name.clone()));
-        m.insert("style".into(), Value::String(self.style.raw().into()));
-        Value::Object(m)
-    }
-
-    pub fn from_json(v: &Value) -> Option<AppRule> {
-        let m = v.as_object()?;
-        Some(AppRule {
-            id: get_uuid(m, "id")?,
-            bundle_id: get_str(m, "bundleID")?,
-            name: get_str(m, "name")?,
-            style: Style::from_raw(m.get("style")?.as_str()?)?,
-        })
-    }
-}
-
 /// The spoken language is recognised by itself, among the European ones.
 pub const AUTO: &str = "auto";
 
-/// All the settings (`settings.json`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub hotkey: Hotkey,
-    /// Theme of the window and menus (the dictation pill keeps its colours).
     pub appearance: Appearance,
     /// `AUTO`, or the code of a language outside Europe ("ja").
     pub language: String,
-    /// Engine of the faithful tone.
+    pub interface_language: InterfaceLanguage,
+    /// Engine of the faithful tone; and of the professional tone and the command mode.
     pub engine: Engine,
-    /// Engine of the "more professional" tone and of command mode (quality).
     pub polish_engine: Engine,
-    /// AI clean-up on or off, per style (key = `Style::raw`). Code: Whisper alone is enough, and instant.
-    pub ai_for_style: BTreeMap<String, bool>,
+    /// Per style: whether the AI is used, and whether it writes in a professional tone.
+    pub ai_for_style: BTreeMap<Style, bool>,
+    pub polish_for_style: BTreeMap<Style, bool>,
+    #[serde(rename = "localURL")]
+    pub local_url: String,
+    pub local_model: String,
+    /// The names to spell this way, and the corrections.
     pub vocabulary: Vec<String>,
     pub fixes: Vec<WordFix>,
     pub snippets: Vec<Snippet>,
     pub app_rules: Vec<AppRule>,
-    pub sounds: bool,
-    pub duck_volume: bool,
+    #[serde(rename = "microphoneUID", skip_serializing_if = "Option::is_none")]
     pub microphone_uid: Option<String>,
+    pub sounds: bool,
+    /// Lowers the sound of the machine during a dictation.
+    pub duck_volume: bool,
+    /// Writes a space before the text when it follows a word.
     pub smart_spacing: bool,
+    /// Gives the clipboard back after the insertion.
     pub keep_clipboard: bool,
     pub spoken_commands: bool,
-    pub local_url: String,
-    pub local_model: String,
-    /// "More professional" tone per style: rephrases lightly, keeping the voice (emails by default).
-    pub polish_for_style: BTreeMap<String, bool>,
-    /// Learn the words corrected by hand just after a dictation.
+    /// Learns from the corrections made by hand; and from a daily review by Claude.
     pub auto_learn: bool,
-    /// Small pill always visible at the bottom of the screen.
-    pub idle_pill: bool,
-    /// Daily review of the dictations by Claude, which enriches the dictionary.
     pub auto_review: bool,
-    /// Version of the defaults already poured into the dictionary (to add new ones without overwriting).
-    pub seeded_defaults: i64,
-    /// New in Plume 2 (JSON key `interfaceLanguage`).
-    pub interface_language: InterfaceLanguage,
+    /// The pill stays as a thin line between two dictations.
+    pub idle_pill: bool,
+    /// Version of the default words already added to the dictionary.
+    pub seeded_defaults: u32,
 }
 
 impl Default for Settings {
-    /// The defaults of the system this crate runs on (identical to the Swift app's on macOS).
     fn default() -> Settings {
-        Settings::defaults_for(Os::current())
+        Settings {
+            hotkey: Hotkey::available()[0],
+            appearance: Appearance::System,
+            language: AUTO.into(),
+            interface_language: InterfaceLanguage::System,
+            engine: Engine::ClaudeCode,
+            polish_engine: Engine::ClaudeCode,
+            // Code and prompts: what is said is what is wanted, at once.
+            ai_for_style: BTreeMap::from([(Style::Code, false), (Style::Chat, true), (Style::Email, true), (Style::Neutral, true)]),
+            polish_for_style: BTreeMap::from([(Style::Email, true)]),
+            local_url: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            local_model: String::new(),
+            vocabulary: defaults::vocabulary(),
+            fixes: defaults::fixes(),
+            snippets: Vec::new(),
+            app_rules: defaults::app_rules(),
+            microphone_uid: None,
+            sounds: true,
+            duck_volume: true,
+            smart_spacing: true,
+            keep_clipboard: true,
+            spoken_commands: true,
+            auto_learn: true,
+            auto_review: true,
+            idle_pill: true,
+            seeded_defaults: defaults::VERSION,
+        }
     }
 }
 
 impl Settings {
-    /// The defaults for a system: the hotkey and the app rules differ.
-    pub fn defaults_for(os: Os) -> Settings {
-        Settings {
-            hotkey: Hotkey::default_for(os),
-            appearance: Appearance::System,
-            language: AUTO.into(),
-            engine: Engine::ClaudeCode,
-            polish_engine: Engine::ClaudeCode,
-            ai_for_style: [("code", false), ("chat", true), ("email", true), ("neutral", true)]
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), v))
-                .collect(),
-            vocabulary: Defaults::vocabulary(),
-            fixes: Defaults::fixes(),
-            snippets: vec![],
-            app_rules: Defaults::app_rules(os),
-            sounds: true,
-            duck_volume: true,
-            microphone_uid: None,
-            smart_spacing: true,
-            keep_clipboard: true,
-            spoken_commands: true,
-            local_url: "http://127.0.0.1:8179/v1/chat/completions".into(),
-            local_model: "local".into(),
-            polish_for_style: [("email".to_string(), true)].into_iter().collect(),
-            auto_learn: true,
-            idle_pill: true,
-            auto_review: true,
-            seeded_defaults: Defaults::VERSION,
-            interface_language: InterfaceLanguage::System,
+    /// Reads a file key by key: one that is missing or makes no sense takes its default. Also says whether everything
+    /// was understood. `None`: this is not a settings file.
+    pub fn decode(data: &[u8]) -> Option<(Settings, bool)> {
+        let file: Map<String, Value> = serde_json::from_slice(data).ok()?;
+        let mut whole = true;
+        let mut settings = serde_json::to_value(Settings::default()).ok()?;
+        for (key, value) in file {
+            let before = settings.as_object_mut()?.insert(key.clone(), value);
+            if Settings::deserialize(&settings).is_err() {
+                whole = false;
+                settings.as_object_mut()?.insert(key, before.unwrap_or_default());
+            }
         }
+        let mut settings: Settings = serde_json::from_value(settings).ok()?;
+        // Earlier versions asked for European languages by name, one or several ("fr+en").
+        if settings.language.split('+').any(is_european) {
+            settings.language = AUTO.into();
+        }
+        Some((settings, whole))
+    }
+
+    /// These settings with some keys changed, as the interface asks for it.
+    pub fn patched(&self, changes: Map<String, Value>) -> Result<Settings, serde_json::Error> {
+        let mut all = serde_json::to_value(self)?;
+        if let Some(all) = all.as_object_mut() {
+            all.extend(changes);
+        }
+        serde_json::from_value(all)
     }
 
     pub fn polish(&self, style: Style) -> bool {
-        self.polish_for_style.get(style.raw()).copied().unwrap_or(false)
+        self.polish_for_style.get(&style).copied().unwrap_or(false)
     }
 
     pub fn engine_for(&self, style: Style) -> Engine {
-        if self.polish(style) {
-            self.polish_engine
-        } else {
-            self.engine
-        }
+        if self.polish(style) { self.polish_engine } else { self.engine }
     }
 
     pub fn ai_enabled(&self, style: Style) -> bool {
-        self.ai_for_style.get(style.raw()).copied().unwrap_or(true) && self.engine_for(style) != Engine::Off
+        self.ai_for_style.get(&style).copied().unwrap_or(true) && self.engine_for(style) != Engine::Off
     }
 
-    pub fn tone(&self, style: Style) -> Tone {
-        if !self.ai_for_style.get(style.raw()).copied().unwrap_or(true) {
-            return Tone::None;
-        }
-        if self.polish(style) {
-            Tone::Polished
-        } else {
-            Tone::Faithful
-        }
-    }
-
-    pub fn set_tone(&mut self, tone: Tone, style: Style) {
-        self.ai_for_style.insert(style.raw().into(), tone != Tone::None);
-        // "No AI" keeps the faithful or polished choice for the day the AI comes back.
-        if tone != Tone::None {
-            self.polish_for_style.insert(style.raw().into(), tone == Tone::Polished);
-        }
-    }
-
-    /// Adds learned corrections; what looks like a name also joins the vocabulary given to Whisper.
-    /// Returns what is new (to say it on screen).
-    pub fn learn(&mut self, new_fixes: &[WordFix], source: &str) -> Vec<String> {
-        let mut added = vec![];
-        for f in new_fixes {
-            let mut f = f.clone();
-            f.learned = Some(true);
-            f.source = Some(source.to_string());
-            let mut is_new = false;
-            let from_low = crate::unicode::lowercased(&f.from);
-            if from_low != crate::unicode::lowercased(&f.to)
-                && !self.fixes.iter().any(|x| crate::unicode::lowercased(&x.from) == from_low)
-            {
-                self.fixes.insert(0, f.clone());
-                is_new = true;
+    /// Adds learned corrections; what looks like a name joins the vocabulary. Returns the words that are new.
+    ///
+    /// A word of the language heard for a name ("sonnet" for "Sonnet") only teaches the name: corrected everywhere, it
+    /// would spoil the texts where the word is meant. `names::restore` finds the name again when the ear hesitates.
+    pub fn learn(&mut self, fixes: &[WordFix], source: &str, is_ordinary: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut learned = Vec::new();
+        for fix in fixes {
+            let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+            let known = self.fixes.iter().any(|known| same(&known.from, &fix.from));
+            let means_something = is_name_like(&fix.to) && !fix.from.contains(' ') && is_ordinary(&fix.from);
+            let new_fix = !known && !same(&fix.from, &fix.to) && !means_something;
+            let new_name = is_name_like(&fix.to) && !self.vocabulary.contains(&fix.to);
+            if new_fix {
+                self.fixes.insert(0, WordFix { learned: Some(true), source: Some(source.into()), ..fix.clone() });
             }
-            // A corrected common word stays a plain correction: room in Whisper's prompt is limited.
-            if learner::is_name_like(&f.to) && !self.vocabulary.contains(&f.to) {
-                self.vocabulary.insert(0, f.to.clone());
-                is_new = true;
+            if new_name {
+                self.vocabulary.insert(0, fix.to.clone());
             }
-            if is_new {
-                added.push(f.to);
+            if new_fix || new_name {
+                learned.push(fix.to.clone());
             }
         }
-        added
+        learned
     }
 
-    // ── JSON ────────────────────────────────────────────────────────────────────────────────────────────────
-
-    pub fn to_json(&self) -> Value {
-        let mut m = Map::new();
-        let bools = |map: &BTreeMap<String, bool>| {
-            Value::Object(map.iter().map(|(k, v)| (k.clone(), Value::Bool(*v))).collect())
-        };
-        m.insert("hotkey".into(), Value::String(self.hotkey.raw().into()));
-        m.insert("appearance".into(), Value::String(self.appearance.raw().into()));
-        m.insert("language".into(), Value::String(self.language.clone()));
-        m.insert("engine".into(), Value::String(self.engine.raw().into()));
-        m.insert("polishEngine".into(), Value::String(self.polish_engine.raw().into()));
-        m.insert("aiForStyle".into(), bools(&self.ai_for_style));
-        m.insert("vocabulary".into(), Value::Array(self.vocabulary.iter().cloned().map(Value::String).collect()));
-        m.insert("fixes".into(), Value::Array(self.fixes.iter().map(WordFix::to_json).collect()));
-        m.insert("snippets".into(), Value::Array(self.snippets.iter().map(Snippet::to_json).collect()));
-        m.insert("appRules".into(), Value::Array(self.app_rules.iter().map(AppRule::to_json).collect()));
-        m.insert("sounds".into(), Value::Bool(self.sounds));
-        m.insert("duckVolume".into(), Value::Bool(self.duck_volume));
-        if let Some(uid) = &self.microphone_uid {
-            m.insert("microphoneUID".into(), Value::String(uid.clone()));
+    /// Forgets a learned correction, and its word when no other correction needs it.
+    pub fn unlearn(&mut self, from: Option<&str>, to: &str) {
+        self.fixes.retain(|fix| fix.learned != Some(true) || Some(fix.from.as_str()) != from || fix.to != to);
+        if !self.fixes.iter().any(|fix| fix.to == to) && !defaults::vocabulary().iter().any(|word| word == to) {
+            self.vocabulary.retain(|word| word != to);
         }
-        m.insert("smartSpacing".into(), Value::Bool(self.smart_spacing));
-        m.insert("keepClipboard".into(), Value::Bool(self.keep_clipboard));
-        m.insert("spokenCommands".into(), Value::Bool(self.spoken_commands));
-        m.insert("localURL".into(), Value::String(self.local_url.clone()));
-        m.insert("localModel".into(), Value::String(self.local_model.clone()));
-        m.insert("polishForStyle".into(), bools(&self.polish_for_style));
-        m.insert("autoLearn".into(), Value::Bool(self.auto_learn));
-        m.insert("idlePill".into(), Value::Bool(self.idle_pill));
-        m.insert("autoReview".into(), Value::Bool(self.auto_review));
-        m.insert("seededDefaults".into(), Value::from(self.seeded_defaults));
-        m.insert("interfaceLanguage".into(), Value::String(self.interface_language.raw().into()));
-        Value::Object(m)
-    }
-
-    /// `settings.json` as the Swift app writes it (pretty, sorted keys, `\/` escaped).
-    pub fn to_json_string(&self) -> String {
-        json::to_string(&self.to_json(), JsonStyle::PRETTY)
-    }
-
-    /// Tolerant reading: a missing key, or a value of the wrong type, takes its default (the defaults of `os`).
-    /// `None` only if the document is not a JSON object.
-    pub fn from_json(v: &Value, os: Os) -> Option<Settings> {
-        let m = v.as_object()?;
-        let d = Settings::defaults_for(os);
-        let list = |key: &str| m.get(key).and_then(Value::as_array);
-        let bool_map = |key: &str, fallback: &BTreeMap<String, bool>| -> BTreeMap<String, bool> {
-            match m.get(key).and_then(Value::as_object) {
-                Some(o) => o
-                    .iter()
-                    .map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
-                    .collect::<Option<BTreeMap<_, _>>>()
-                    .unwrap_or_else(|| fallback.clone()),
-                None => fallback.clone(),
-            }
-        };
-        let enum_of = |key: &str| m.get(key).and_then(Value::as_str);
-        Some(Settings {
-            hotkey: enum_of("hotkey").and_then(Hotkey::from_raw).unwrap_or(d.hotkey),
-            appearance: enum_of("appearance").and_then(Appearance::from_raw).unwrap_or(d.appearance),
-            // Earlier versions asked for European languages by name, one or several ("fr+en").
-            language: get_str(m, "language").filter(|l| !l.split('+').any(is_european)).unwrap_or(d.language),
-            engine: enum_of("engine").and_then(Engine::from_raw).unwrap_or(d.engine),
-            polish_engine: enum_of("polishEngine").and_then(Engine::from_raw).unwrap_or(d.polish_engine),
-            ai_for_style: bool_map("aiForStyle", &d.ai_for_style),
-            vocabulary: list("vocabulary")
-                .and_then(|a| a.iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<Vec<_>>>())
-                .unwrap_or(d.vocabulary),
-            fixes: list("fixes").and_then(|a| a.iter().map(WordFix::from_json).collect()).unwrap_or(d.fixes),
-            snippets: list("snippets").and_then(|a| a.iter().map(Snippet::from_json).collect()).unwrap_or(d.snippets),
-            app_rules: list("appRules").and_then(|a| a.iter().map(AppRule::from_json).collect()).unwrap_or(d.app_rules),
-            sounds: get_bool(m, "sounds").unwrap_or(d.sounds),
-            duck_volume: get_bool(m, "duckVolume").unwrap_or(d.duck_volume),
-            microphone_uid: get_str(m, "microphoneUID").or(d.microphone_uid),
-            smart_spacing: get_bool(m, "smartSpacing").unwrap_or(d.smart_spacing),
-            keep_clipboard: get_bool(m, "keepClipboard").unwrap_or(d.keep_clipboard),
-            spoken_commands: get_bool(m, "spokenCommands").unwrap_or(d.spoken_commands),
-            local_url: get_str(m, "localURL").unwrap_or(d.local_url),
-            local_model: get_str(m, "localModel").unwrap_or(d.local_model),
-            polish_for_style: bool_map("polishForStyle", &d.polish_for_style),
-            auto_learn: get_bool(m, "autoLearn").unwrap_or(d.auto_learn),
-            idle_pill: get_bool(m, "idlePill").unwrap_or(d.idle_pill),
-            auto_review: get_bool(m, "autoReview").unwrap_or(d.auto_review),
-            // A file written before the defaults were versioned: version 0, so the defaults are poured in.
-            seeded_defaults: json::get_int(m, "seededDefaults").unwrap_or(0),
-            interface_language: enum_of("interfaceLanguage")
-                .and_then(InterfaceLanguage::from_raw)
-                .unwrap_or(d.interface_language),
-        })
-    }
-
-    /// Reads `settings.json` bytes (`None`: not JSON, or not an object).
-    pub fn decode(data: &[u8], os: Os) -> Option<Settings> {
-        let v: Value = serde_json::from_slice(data).ok()?;
-        Settings::from_json(&v, os)
     }
 }
 
-impl serde::Serialize for Settings {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.to_json().serialize(s)
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for Settings {
-    /// Tolerant, with the defaults of the system this crate was built for.
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = Value::deserialize(d)?;
-        Settings::from_json(&v, Os::current()).ok_or_else(|| serde::de::Error::custom("settings: not an object"))
-    }
-}
-
-/// Default values of the dictionary and of the app rules.
-pub struct Defaults;
-
-impl Defaults {
-    /// Version of the defaults. Plume 2 starts a new, neutral base: version 1.
-    pub const VERSION: i64 = 1;
-
-    /// Product names Whisper often misspells.
-    pub fn vocabulary() -> Vec<String> {
-        ["Claude", "Claude Code", "ChatGPT", "OpenAI", "Anthropic", "Whisper", "GitHub", "VS Code", "WhatsApp", "Slack"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
-    }
-
-    /// Generic corrections of those names.
-    pub fn fixes() -> Vec<WordFix> {
-        [
-            ("Cloud Code", "Claude Code"),
-            ("Chat GPT", "ChatGPT"),
-            ("Open AI", "OpenAI"),
-            ("Git Hub", "GitHub"),
-            ("Whats App", "WhatsApp"),
-        ]
-        .iter()
-        .map(|(f, t)| WordFix::new(*f, *t, None, None))
-        .collect()
-    }
-
-    /// No snippets by default: voice shortcuts are personal.
-    pub fn snippets() -> Vec<Snippet> {
-        vec![]
-    }
-
-    /// Default style of the common apps, for a system.
-    pub fn app_rules(os: Os) -> Vec<AppRule> {
-        let list: &[(&str, &str, Style)] = match os {
-            Os::MacOS => &[
-                ("com.microsoft.VSCode", "Visual Studio Code", Style::Code),
-                ("com.todesktop.230313mzl4w4u92", "Cursor", Style::Code),
-                ("com.google.antigravity", "Antigravity", Style::Code),
-                ("com.apple.Terminal", "Terminal", Style::Code),
-                ("com.googlecode.iterm2", "iTerm", Style::Code),
-                ("com.mitchellh.ghostty", "Ghostty", Style::Code),
-                ("dev.warp.Warp-Stable", "Warp", Style::Code),
-                ("com.anthropic.claudefordesktop", "Claude", Style::Code),
-                ("com.openai.chat", "ChatGPT", Style::Code),
-                ("com.openai.codex", "Codex", Style::Code),
-                ("net.whatsapp.WhatsApp", "WhatsApp", Style::Chat),
-                ("com.apple.MobileSMS", "Messages", Style::Chat),
-                ("com.tinyspeck.slackmacgap", "Slack", Style::Chat),
-                ("ru.keepcoder.Telegram", "Telegram", Style::Chat),
-                ("com.hnc.Discord", "Discord", Style::Chat),
-                ("com.tencent.xinWeChat", "WeChat", Style::Chat),
-                ("com.apple.mail", "Mail", Style::Email),
-                ("com.microsoft.Outlook", "Outlook", Style::Email),
-                ("com.readdle.smartemail-Mac", "Spark", Style::Email),
-            ],
-            Os::Windows => &[
-                ("code.exe", "Visual Studio Code", Style::Code),
-                ("cursor.exe", "Cursor", Style::Code),
-                ("antigravity.exe", "Antigravity", Style::Code),
-                ("windowsterminal.exe", "Windows Terminal", Style::Code),
-                ("powershell.exe", "PowerShell", Style::Code),
-                ("pwsh.exe", "PowerShell 7", Style::Code),
-                ("cmd.exe", "Command Prompt", Style::Code),
-                ("warp.exe", "Warp", Style::Code),
-                ("claude.exe", "Claude", Style::Code),
-                ("chatgpt.exe", "ChatGPT", Style::Code),
-                ("codex.exe", "Codex", Style::Code),
-                ("whatsapp.exe", "WhatsApp", Style::Chat),
-                ("slack.exe", "Slack", Style::Chat),
-                ("telegram.exe", "Telegram", Style::Chat),
-                ("discord.exe", "Discord", Style::Chat),
-                ("weixin.exe", "WeChat", Style::Chat),
-                ("ms-teams.exe", "Microsoft Teams", Style::Chat),
-                ("outlook.exe", "Outlook", Style::Email),
-                ("olk.exe", "Outlook (new)", Style::Email),
-                ("thunderbird.exe", "Thunderbird", Style::Email),
-            ],
-            Os::Linux => &[
-                ("code", "Visual Studio Code", Style::Code),
-                ("cursor", "Cursor", Style::Code),
-                ("gnome-terminal-server", "Terminal", Style::Code),
-                ("konsole", "Konsole", Style::Code),
-                ("ghostty", "Ghostty", Style::Code),
-                ("warp-terminal", "Warp", Style::Code),
-                ("slack", "Slack", Style::Chat),
-                ("telegram-desktop", "Telegram", Style::Chat),
-                ("discord", "Discord", Style::Chat),
-                ("thunderbird", "Thunderbird", Style::Email),
-            ],
-        };
-        list.iter().map(|(b, n, s)| AppRule::new(*b, *n, *s)).collect()
-    }
-
-    /// Browsers: the style comes from the window title (Gmail, WhatsApp Web, Claude…).
-    pub fn browsers(os: Os) -> &'static [&'static str] {
-        match os {
-            Os::MacOS => &[
-                "com.google.Chrome",
-                "com.apple.Safari",
-                "company.thebrowser.Browser",
-                "org.mozilla.firefox",
-                "com.brave.Browser",
-                "com.microsoft.edgemac",
-                "ai.perplexity.comet",
-                "com.operasoftware.Opera",
-            ],
-            Os::Windows => &[
-                "chrome.exe",
-                "msedge.exe",
-                "firefox.exe",
-                "brave.exe",
-                "opera.exe",
-                "arc.exe",
-                "vivaldi.exe",
-                "comet.exe",
-            ],
-            Os::Linux => &["chrome", "chromium", "firefox", "brave", "opera", "vivaldi"],
-        }
-    }
-
-    /// Words of a browser window title, and the style they mean.
-    pub const TITLE_KEYWORDS: &'static [(&'static str, Style)] = &[
-        ("gmail", Style::Email),
-        ("outlook", Style::Email),
-        ("mail", Style::Email),
-        ("whatsapp", Style::Chat),
-        ("messenger", Style::Chat),
-        ("slack", Style::Chat),
-        ("discord", Style::Chat),
-        ("telegram", Style::Chat),
-        ("claude", Style::Code),
-        ("chatgpt", Style::Code),
-        ("github", Style::Code),
-        ("gemini", Style::Code),
-        ("perplexity", Style::Code),
-    ];
-}
-
-// ── Store ────────────────────────────────────────────────────────────────────────────────────────────────────
-
-/// The settings and their file. Every change is written at once (Swift `SettingsStore`).
+/// The settings and their file, written at every change.
 #[derive(Debug)]
 pub struct SettingsStore {
-    s: Settings,
-    /// `None`: in memory only (tests, previews).
-    file: Option<PathBuf>,
-    persistence: Persistence,
+    settings: Arc<Settings>,
+    file: PathBuf,
 }
 
 impl SettingsStore {
-    /// In memory, with these settings.
-    pub fn in_memory(settings: Settings) -> SettingsStore {
-        SettingsStore { s: settings, file: None, persistence: Persistence::read_only() }
-    }
-
-    /// On disk: `settings.json` of the given folder, read with the defaults of `os`.
-    pub fn open(folder: &Path, os: Os, persistence: Persistence) -> SettingsStore {
-        let file = folder.join(crate::persistence::DataFolder::SETTINGS);
-        let decoded = std::fs::read(&file).ok().and_then(|d| Settings::decode(&d, os));
-        let s = match decoded {
-            Some(mut decoded) => {
-                if decoded.seeded_defaults < Defaults::VERSION {
-                    // New default words and corrections, without touching what the user changed.
-                    for w in Defaults::vocabulary() {
-                        if !decoded.vocabulary.contains(&w) {
-                            decoded.vocabulary.push(w);
-                        }
-                    }
-                    for f in Defaults::fixes() {
-                        let low = crate::unicode::lowercased(&f.from);
-                        if !decoded.fixes.iter().any(|x| crate::unicode::lowercased(&x.from) == low) {
-                            decoded.fixes.push(f);
-                        }
-                    }
-                    decoded.seeded_defaults = Defaults::VERSION;
+    pub fn open(folder: &Path) -> SettingsStore {
+        let file = folder.join("settings.json");
+        let settings = match fs::read(&file) {
+            Err(_) => Settings::default(),
+            Ok(data) => {
+                let (mut settings, whole) = Settings::decode(&data).unwrap_or_else(|| (Settings::default(), false));
+                if !whole {
+                    files::set_aside(&file);
                 }
-                decoded
-            }
-            None => {
-                if file.exists() && !persistence.is_read_only() {
-                    let backup = folder.join(format!("settings.illisible-{}.json", Timestamp::now().0 as i64));
-                    let _ = std::fs::copy(&file, &backup);
-                    persistence.log().error(
-                        Cat::App,
-                        "Unreadable settings: defaults used, old file kept",
-                        &[("copy", backup.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())],
-                    );
+                if settings.seeded_defaults < defaults::VERSION {
+                    let known: Vec<String> = settings.vocabulary.iter().map(|w| w.to_lowercase()).collect();
+                    settings.vocabulary.extend(defaults::vocabulary().into_iter().filter(|w| !known.contains(&w.to_lowercase())));
+                    settings.seeded_defaults = defaults::VERSION;
                 }
-                Settings::defaults_for(os)
+                settings
             }
         };
-        SettingsStore { s, file: Some(file), persistence }
+        SettingsStore { settings: Arc::new(settings), file }
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.s
+    pub fn settings(&self) -> Arc<Settings> {
+        self.settings.clone()
     }
 
-    /// Replaces the settings and writes them.
-    pub fn set(&mut self, s: Settings) {
-        self.s = s;
-        self.save();
+    pub fn set(&mut self, settings: Settings) {
+        self.settings = Arc::new(settings);
+        files::write(&self.file, &serde_json::to_vec_pretty(&*self.settings).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decode(json: &str) -> (Settings, bool) {
+        Settings::decode(json.as_bytes()).unwrap()
     }
 
-    /// Changes the settings and writes them.
-    pub fn update(&mut self, change: impl FnOnce(&mut Settings)) {
-        change(&mut self.s);
-        self.save();
+    #[test]
+    fn a_key_that_makes_no_sense_takes_its_default_and_the_others_stay() {
+        let (settings, whole) = decode(r#"{"engine":"apple","appearance":"dark","sounds":false,"vocabulary":["Zorglub"],"unknown":42}"#);
+        assert!(!whole);
+        assert_eq!((settings.engine, settings.appearance, settings.sounds), (Engine::ClaudeCode, Appearance::Dark, false));
+        assert_eq!(settings.vocabulary, ["Zorglub"]);
+        assert!(Settings::decode(b"[1]").is_none());
     }
 
-    fn save(&self) {
-        let Some(file) = &self.file else { return };
-        self.persistence.write(self.s.to_json_string().as_bytes(), file);
+    #[test]
+    fn a_file_of_an_earlier_version_is_read_whole() {
+        let old = r#"{"aiForStyle":{"code":false},"appRules":[{"bundleID":"com.a","id":"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60","name":"A","style":"code"}],"fixes":[{"from":"a","id":"6F2A7C1E-0B1D-4C55-9C0A-1B2C3D4E5F60","learned":true,"source":"revue","to":"B"}],"hotkey":"rightOption","language":"fr+en","localURL":"http://x","microphoneUID":"BuiltIn","seededDefaults":2,"transcriptionModel":"auto"}"#;
+        let (settings, whole) = decode(old);
+        assert!(whole);
+        assert_eq!((settings.hotkey, settings.language.as_str()), (Hotkey::RightOption, AUTO));
+        assert_eq!((settings.fixes[0].to.as_str(), settings.app_rules[0].bundle_id.as_str(), settings.local_url.as_str()), ("B", "com.a", "http://x"));
+        assert_eq!(decode(r#"{"language":"ja"}"#).0.language, "ja");
     }
 
-    /// Adds learned corrections and their words to Whisper's vocabulary. Returns the new words.
-    pub fn learn(&mut self, fixes: &[WordFix], source: &str) -> Vec<String> {
-        let mut copy = self.s.clone();
-        let added = copy.learn(fixes, source);
-        if !added.is_empty() {
-            self.set(copy);
-        }
-        if !fixes.is_empty() {
-            let list = fixes.iter().map(|f| format!("{}→{}", f.from, f.to)).collect::<Vec<_>>().join(", ");
-            self.persistence.log().info(
-                Cat::Learn,
-                "Learned",
-                &[("source", source.to_string()), ("corrections", list), ("new_words", added.len().to_string())],
-            );
-        }
-        added
+    #[test]
+    fn the_ai_leaves_code_alone_and_polishes_emails() {
+        let settings = Settings::default();
+        assert!(!settings.ai_enabled(Style::Code) && settings.ai_enabled(Style::Chat));
+        assert!(settings.polish(Style::Email) && !settings.polish(Style::Chat));
+        let off = Settings { engine: Engine::Off, ..settings };
+        assert!(!off.ai_enabled(Style::Chat) && off.ai_enabled(Style::Email));
     }
 
-    /// Undoes a learning: the correction and, if it was added with it, the vocabulary word.
-    pub fn unlearn(&mut self, from: Option<&str>, to: &str) {
-        let mut s = self.s.clone();
-        if let Some(from) = from {
-            let low = crate::unicode::lowercased(from);
-            s.fixes.retain(|f| !(f.learned == Some(true) && crate::unicode::lowercased(&f.from) == low && f.to == to));
-        }
-        if !s.fixes.iter().any(|f| f.to == to) && !Defaults::vocabulary().iter().any(|w| w == to) {
-            s.vocabulary.retain(|w| w != to);
-        }
-        self.set(s);
-        self.persistence
-            .log()
-            .info(Cat::Learn, "Learning undone", &[("from", from.unwrap_or("").to_string()), ("to", to.to_string())]);
+    #[test]
+    fn what_is_learned_can_be_forgotten() {
+        let mut settings = Settings { vocabulary: vec!["Contoso".into()], fixes: Vec::new(), ..Settings::default() };
+        let learn = |settings: &mut Settings, from: &str, to: &str| settings.learn(&[WordFix::new(from, to)], "retouche", &|word| word == "sonné");
+        assert_eq!(learn(&mut settings, "Elixo", "Helixo"), ["Helixo"]);
+        assert_eq!(settings.vocabulary, ["Helixo", "Contoso"]);
+        assert_eq!((settings.fixes[0].source.as_deref(), settings.fixes[0].learned), (Some("retouche"), Some(true)));
+        assert!(learn(&mut settings, "elixo", "Helixo").is_empty() && learn(&mut settings, "contoso", "Contoso").is_empty());
+        // An ordinary word is a correction, not a name.
+        assert_eq!(learn(&mut settings, "sprompt", "prompt"), ["prompt"]);
+        assert_eq!(settings.vocabulary, ["Helixo", "Contoso"]);
+        settings.unlearn(Some("Elixo"), "Helixo");
+        assert_eq!((&settings.vocabulary, settings.fixes.len()), (&vec!["Contoso".to_string()], 1));
+        // A word of the language teaches the name and stays itself elsewhere.
+        assert_eq!(learn(&mut settings, "sonné", "Sonnet"), ["Sonnet"]);
+        assert_eq!((settings.vocabulary[0].as_str(), settings.fixes.len()), ("Sonnet", 1));
+    }
+
+    #[test]
+    fn new_default_words_join_an_older_dictionary_once() {
+        let folder = std::env::temp_dir().join(format!("plume-settings-{}", Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        let write = |json: &str| fs::write(folder.join("settings.json"), json).unwrap();
+        write(r#"{"vocabulary":["Zorglub","github"],"seededDefaults":1}"#);
+        let mut store = SettingsStore::open(&folder);
+        assert_eq!(store.settings().vocabulary.len(), defaults::vocabulary().len() + 1);
+        store.set(Settings { vocabulary: vec!["Zorglub".into()], ..(*store.settings()).clone() });
+        assert_eq!(SettingsStore::open(&folder).settings().vocabulary, ["Zorglub"]);
+        write("not json");
+        assert_eq!(SettingsStore::open(&folder).settings().vocabulary, defaults::vocabulary());
+        assert!(fs::read_dir(&folder).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("unreadable")));
     }
 }

@@ -1,6 +1,6 @@
 /**
- * Mock engine, used in a browser when Tauri is absent. It keeps an invented state in memory and answers every
- * command of the contract the way the engine would, so every page can be used and photographed.
+ * A pretend app, for the preview in a browser: it keeps an invented state in memory and answers every command of the
+ * contract, so that every page can be used and photographed.
  */
 import { dev } from '../dev/options';
 import { folded } from '../lib/formats';
@@ -59,7 +59,7 @@ function createMock(): Backend {
       const i = state.history.findIndex((e) => e.id === id);
       const old = state.history[i];
       if (!old) throw new Error('Dictée introuvable');
-      // Learner.corrections, simplified: new capitalised words that were not in the old text.
+      // Roughly what the app does: it learns the new capitalised words.
       const before = new Set(old.text.split(/\s+/u).map(folded));
       const fresh = text.split(/\s+/u).map((w) => w.replace(/[.,;:!?«»"]/g, '')).filter((w) => /^\p{Lu}/u.test(w) && !before.has(folded(w)));
       const learned = fresh.filter((w) => !state.settings.vocabulary.includes(w));
@@ -99,7 +99,8 @@ function createMock(): Backend {
       return summary;
     },
     review_action: ({ id, action }) => {
-      const items = state.review.state.items.map((s) => (s.id !== id ? s : { ...s, status: action === 'accept' ? 'appliquée' : action === 'reject' ? 'refusée' : 'annulée' }));
+      const status = ({ accept: 'appliquée', reject: 'refusée', undo: 'annulée' } as const)[action];
+      const items = state.review.state.items.map((s) => (s.id === id ? { ...s, status } : s));
       state.review = { ...state.review, state: { ...state.review.state, items } };
       emit('review_changed', state.review);
     },
@@ -142,9 +143,9 @@ function createMock(): Backend {
     get_diagnostics: (): Diagnostics => {
       const recent = state.history.filter((e) => !e.command && e.engine !== 'Annulée' && e.latency > 0).slice(0, dev.data === 'extreme' ? 20 : 8);
       return {
-        errors: dev.data === 'vide' ? [] : [
-          { ts: new Date(now.getTime() - 3_600_000).toISOString(), level: 'warning', cat: 'ai', msg: 'Sortie de l\'IA écartée : réponse au lieu d\'une correction', at: 'cleaner.rs:212 guard_output', ctx: { car: '84', moteur: 'claudeCode' } },
-          { ts: new Date(now.getTime() - 86_400_000 * 2).toISOString(), level: 'error', cat: 'audio', msg: 'Micro introuvable au début de la dictée', at: 'audio.rs:88 start', ctx: { appareil: 'usb-1' } },
+        problems: dev.data === 'vide' ? [] : [
+          { ts: new Date(now.getTime() - 3_600_000).toISOString(), level: 'warn', cat: 'cleanup', msg: 'AI output refused by the guards: écartée (réponse au lieu d\'une correction)', at: 'cleanup.rs:112' },
+          { ts: new Date(now.getTime() - 86_400_000 * 2).toISOString(), level: 'error', cat: 'controller', msg: 'microphone unavailable: no microphone available', at: 'controller.rs:275' },
         ],
         crashes: 0,
         timings: recent.map((e) => {
@@ -174,13 +175,10 @@ export function mockBackend(): Backend {
 
 // ─── Pill ─────────────────────────────────────────────────────────────────────────────────────────────────
 
-/**
- * Mock of the pill window: `?phase=idle|hover|listening|handsfree|long|crossing|command|processing|message|longmessage|error`.
- * While listening it sends a fake microphone level 30 times per second.
- */
-/** The pill mock can also emit events, so the browser preview can simulate the engine's mouse tracking. */
+/** It also sends events: the preview plays the part of the app, which reads the mouse. */
 export type MockPill = PillBackend & { emit: <K extends keyof PillEvents>(name: K, payload: PillEvents[K]) => void };
 
+/** `?phase=`: one of the keys of `phases` below. */
 export function mockPillBackend(): MockPill {
   const q = new URLSearchParams(location.search);
   const bus = new Emitter();
@@ -216,7 +214,7 @@ export function mockPillBackend(): MockPill {
       t += 1;
       const level = Math.max(0, Math.min(1, 0.45 + 0.35 * Math.sin(t / 3) + 0.25 * Math.sin(t * 1.7)));
       bus.emit('pill_level', { level });
-    }, 33);
+    }, 100);
   }
   if (name === 'hover') queueMicrotask(() => bus.emit('pill_pointer', { hover: 'start', pressed: null }));
   return {

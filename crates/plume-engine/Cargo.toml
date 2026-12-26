@@ -8,11 +8,15 @@ license.workspace = true
 [dependencies]
 plume-core = { path = "../plume-core" }
 plume-speech = { path = "../plume-speech" }
+chrono.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 cpal = "0.18"
 hound = "3.5"
-log = "0.4"
+log.workspace = true
 rtrb = "0.3"
 sha2 = "0.10"
 ureq = { version = "3", features = ["json"] }
+
+[dev-dependencies]
+uuid.workspace = true

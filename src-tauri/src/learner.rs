@@ -1,85 +1,73 @@
-//! Learns the words corrected by hand right after a dictation, like Wispr Flow: replace "Jon" by "John"
-//! in the text just inserted, and the correction enters the dictionary.
-//!
-//! Plume reads again the field it just wrote in, through the system's accessibility. Three things make this
-//! reliable: Electron apps only expose their text when asked (done at the start of the dictation); the field
-//! is not always readable at once, so the text is looked for over a few seconds; and people correct then send,
-//! often in under three seconds: as soon as the field empties or another dictation starts, the last edit seen
-//! is kept. No effect in terminals, which expose no text field: there, corrections are made in the history.
-//! The decisions themselves are pure and live in `plume_core::learner`.
+//! Learns from the corrections made by hand just after a dictation: Plume reads again the field it wrote in, and
+//! `plume_core::learner` tells what the edits mean. A terminal has no field to read: nothing is learned there.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use plume_core::learner::{self, RetouchTracker};
+use plume_core::learner::{corrections, Follower, Step};
 use plume_core::text_rules;
 
-use crate::controller::Msg;
 use crate::state::Plume;
 
-/// How often the field is read again, and for how long at most.
 const TICK: Duration = Duration::from_millis(500);
 const MAX_WATCH: Duration = Duration::from_secs(90);
-/// When the inserted text is looked for in the field (the tree of an Electron app takes about 2 s to come).
-const LOCATE_AT: [f64; 5] = [0.4, 1.0, 2.0, 3.5, 5.0];
+/// Seconds after the insertion when the dictation is looked for in the field: an Electron app needs about two before
+/// its fields can be read.
+const LOOKED_FOR_AT: [f64; 5] = [0.4, 1.0, 2.0, 3.5, 5.0];
 
-/// Only one watch at a time: a new dictation, or `stop`, ends the previous one.
+/// The dictation being watched. There is one at a time.
 static CURRENT: AtomicU64 = AtomicU64::new(0);
 
-/// Ends the watch in progress, keeping what was seen so far.
-pub fn stop(_plume: &Arc<Plume>) {
+/// Ends the watch in progress. The last correction seen is learned.
+pub fn stop() {
     CURRENT.fetch_add(1, Ordering::SeqCst);
 }
 
-/// To call right after a dictation was inserted.
+/// To call right after `inserted` was written in the app in front.
 pub fn watch(plume: &Arc<Plume>, inserted: &str) {
-    let inserted = learner::normalized(inserted.trim());
-    let id = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
-    if text_rules::words(&inserted).len() < 2 {
-        return;
+    let number = CURRENT.fetch_add(1, Ordering::SeqCst) + 1;
+    let inserted = plain_spaces(inserted.trim());
+    if text_rules::words(&inserted).len() >= 2 {
+        let plume = plume.clone();
+        std::thread::spawn(move || follow(&plume, &inserted, || CURRENT.load(Ordering::SeqCst) == number));
     }
-    let plume = plume.clone();
-    std::thread::spawn(move || follow(&plume, &inserted, id));
 }
 
-fn read_field() -> Option<String> {
-    plume_platform::focused_text().map(|text| learner::normalized(&text))
+/// Apps change the kind of some spaces.
+fn plain_spaces(text: &str) -> String {
+    text.replace(['\u{a0}', '\u{202f}'], " ")
 }
 
-fn follow(plume: &Arc<Plume>, inserted: &str, id: u64) {
+fn follow(plume: &Arc<Plume>, inserted: &str, current: impl Fn() -> bool) {
     let started = Instant::now();
-    let current = || CURRENT.load(Ordering::SeqCst) == id;
     let now = || started.elapsed().as_secs_f64();
-
-    // First step: find the inserted text in the field.
-    let mut tracker = None;
-    for at in LOCATE_AT {
-        std::thread::sleep(Duration::from_secs_f64((at - now()).max(0.0)));
+    let read = || plume_platform::focused_text().map(|text| plain_spaces(&text));
+    let mut follower = None;
+    for at in LOOKED_FOR_AT {
+        sleep(Duration::from_secs_f64((at - now()).max(0.0)));
         if !current() {
             return;
         }
-        if let Some(found) = read_field().and_then(|value| RetouchTracker::new(inserted, &value, now(), learner::SETTLE)) {
-            tracker = Some(found);
+        follower = read().and_then(|field| Follower::new(inserted, &field, now()));
+        if follower.is_some() {
             break;
         }
     }
-    let Some(mut tracker) = tracker else {
-        log::debug!("no learning for this dictation: the field cannot be read or does not hold the text");
+    let Some(mut follower) = follower else {
+        log::debug!("the field cannot be read: nothing to learn from this dictation");
         return;
     };
-    log::debug!("field read: following the edits");
-
     loop {
-        std::thread::sleep(TICK);
-        let step = if !current() || started.elapsed() >= MAX_WATCH {
-            // A new dictation or the end of the watch: the edit in progress is kept.
-            tracker.close(true)
+        sleep(TICK);
+        let step = if current() && started.elapsed() < MAX_WATCH {
+            follower.observe(read().as_deref(), now())
         } else {
-            tracker.observe(read_field().as_deref(), now())
+            Step { correction: follower.close(), finished: true }
         };
-        if let (Some(from), Some(to)) = (&step.from, &step.to) {
-            learn(plume, from, to);
+        if let Some((from, to)) = step.correction {
+            learn(plume, &from, &to);
         }
         if step.finished {
             return;
@@ -88,10 +76,10 @@ fn follow(plume: &Arc<Plume>, inserted: &str, id: u64) {
 }
 
 fn learn(plume: &Arc<Plume>, from: &str, to: &str) {
-    let fixes = learner::corrections(from, to, &plume_platform::is_ordinary_word);
-    let list: Vec<String> = fixes.iter().map(|f| format!("{}→{}", f.from, f.to)).collect();
-    log::info!("edit observed: {}", if list.is_empty() { "nothing to learn".to_string() } else { list.join(", ") });
-    if !fixes.is_empty() {
-        plume.send(Msg::Learned(fixes));
+    let fixes = corrections(from, to, &plume_platform::is_ordinary_word);
+    let learned = plume.change_settings(|settings| settings.learn(&fixes, "retouche", &plume_platform::is_ordinary_word));
+    log::info!("edit seen: {} corrections, {} new", fixes.len(), learned.len());
+    if !learned.is_empty() {
+        plume.pill.flash(plume, &format!("{} {}", plume.lang().pick("Appris :", "Learned:"), learned.join(", ")), false, 2.2);
     }
 }

@@ -13,6 +13,7 @@ mod reviewer;
 mod setup;
 mod state;
 mod tray;
+mod updater;
 
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
@@ -132,8 +133,20 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         log::warn!("a dictation was interrupted: its audio is transcribed now");
         plume.send(Msg::Retranscribe { path, interrupted: true });
     }
-    reviewer::schedule(plume);
+    std::thread::spawn(move || loop {
+        updater::tick(&plume);
+        reviewer::tick(&plume);
+        std::thread::sleep(Duration::from_secs(10 * 60));
+    });
     Ok(())
+}
+
+/// Leaves the machine as it was.
+fn close(plume: &Plume) {
+    lock(&plume.listener).take();
+    plume_platform::restore_volume();
+    plume.transcriber.unload();
+    log::info!("{CLOSED}");
 }
 
 fn main() {
@@ -144,6 +157,7 @@ fn main() {
     }
     builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![HIDDEN_FLAG])))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::update_settings,
@@ -161,6 +175,7 @@ fn main() {
             commands::try_cleanup,
             commands::set_api_key,
             commands::set_launch_at_login,
+            commands::install_update,
             commands::list_apps,
             commands::get_diagnostics,
             commands::copy_report,
@@ -190,13 +205,7 @@ fn main() {
         .run(|app, event| match event {
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => show_main(app),
-            RunEvent::Exit => {
-                let plume = plume(app);
-                lock(&plume.listener).take();
-                plume_platform::restore_volume();
-                plume.transcriber.unload();
-                log::info!("{CLOSED}");
-            }
+            RunEvent::Exit => close(&plume(app)),
             _ => {}
         });
 }

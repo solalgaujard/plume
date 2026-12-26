@@ -153,6 +153,8 @@ pub struct Settings {
     pub auto_review: bool,
     /// The pill stays as a thin line between two dictations.
     pub idle_pill: bool,
+    /// Installs the new versions of Plume by itself.
+    pub auto_update: bool,
     /// Version of the default words already added to the dictionary.
     pub seeded_defaults: u32,
 }
@@ -184,6 +186,7 @@ impl Default for Settings {
             auto_learn: true,
             auto_review: true,
             idle_pill: true,
+            auto_update: true,
             seeded_defaults: defaults::VERSION,
         }
     }

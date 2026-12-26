@@ -129,6 +129,10 @@ function createMock(): Backend {
       state.system = { ...state.system, launchAtLogin: on };
       emit('system_changed', state.system);
     },
+    install_update: () => {
+      state.system = { ...state.system, version: state.system.update ?? state.system.version, update: null };
+      emit('system_changed', state.system);
+    },
     list_apps: () => {
       const absent = new Set(['com.todesktop.230313mzl4w4u92', 'ru.keepcoder.Telegram', 'com.hnc.Discord', 'com.microsoft.Outlook', 'com.readdle.smartemail-Mac',
         'com.exemple.une-application.au-nom-de-paquet.interminable.helper.renderer']);

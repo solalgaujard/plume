@@ -96,6 +96,10 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
             <StepRow done={!!status.permissions.accessibility} title={t('home.step.ax')} detail={t('home.step.axDetail')} button={t('common.allow')}
               onAction={() => { void call('request_permission', { kind: 'accessibility' }); void call('open_system_settings', { pane: 'accessibility' }); }} />
           )}
+          {system.fnKeyFree === false && settings.hotkey === 'fn' && (
+            <StepRow done={false} optional title={t('set.fnStep')} detail={t('set.fnStepDetail')} button={t('set.openKeyboard')}
+              onAction={() => void call('open_system_settings', { pane: 'keyboard' })} />
+          )}
           <StepRow done={status.transcription.state === 'ready'} title={t('home.step.model')}
             detail={status.transcription.state === 'ready' ? t('home.step.modelReady', { device }) : transcriptionText(status, i18n)} />
           <StepRow done={stats.lifetime.dictations > 0} title={t('home.step.first')} detail={t('home.step.firstDetail', { key })} />

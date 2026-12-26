@@ -282,6 +282,7 @@ impl Controller {
             std::thread::spawn(move || plume_platform::set_accessibility_tree(front.pid, true));
         }
         crate::pill::place(&plume.app);
+        let _ = plume.app.run_on_main_thread(plume_platform::read_keyboard_layout);
         Ok(Dictation { session, recorder, hands_free, shown: false, started: Instant::now(), since: Utc::now().timestamp_millis() })
     }
 
@@ -469,18 +470,24 @@ pub fn paste_last(plume: &Arc<Plume>, after: Duration) {
 
 /// Writes a text where the cursor is, once the app in front has the keyboard back.
 pub fn insert_after(plume: &Arc<Plume>, text: String, delay: Duration) {
-    let settings = plume.settings();
+    let plume = plume.clone();
     std::thread::spawn(move || {
         sleep(delay);
-        insert(&text, &settings);
+        insert(&plume, &text);
     });
 }
 
 /// Writes the text where the cursor is, with a space before it when it follows a word.
-fn insert(text: &str, settings: &Settings) {
+fn insert(plume: &Arc<Plume>, text: &str) {
+    let settings = plume.settings();
     let previous = if settings.smart_spacing { plume_platform::char_before_cursor() } else { None };
     let space = if previous.is_some_and(|previous| plume_platform::needs_space(previous, text)) { " " } else { "" };
-    plume_platform::insert_text(&format!("{space}{text}"), settings.keep_clipboard);
+    let plume = plume.clone();
+    plume_platform::insert_text(&format!("{space}{text}"), settings.keep_clipboard, move || {
+        log::warn!("no app took the text: it stays in the clipboard");
+        let message = plume.lang().pick("Aucun champ où écrire : le texte est copié, Cmd+V pour le coller", "Nowhere to write: the text is copied, Cmd+V to paste it");
+        plume.pill.flash(&plume, message, true, 5.0);
+    });
 }
 
 /// Waits for the text of a dictation, writes it, and tells what the person should know.
@@ -516,7 +523,7 @@ fn deliver(plume: &Arc<Plume>, Delivery { session, text, stopped, lost }: &Deliv
             return keep_cancelled(plume, ctx, &result);
         }
     }
-    insert(&result.text, settings);
+    insert(plume, &result.text);
     let waited = stopped.elapsed().as_secs_f64();
     log::info!("dictation {sid}: text inserted in {} ({} characters, waited {waited:.2}s)", ctx.app_id, result.text.chars().count());
     if settings.auto_learn && !text.command {

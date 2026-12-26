@@ -12,7 +12,7 @@ fn loudness(samples: &[f32]) -> f32 {
 /// Where to cut `samples` between `from` and `to`: in the middle of the longest silence. Without one, nowhere, or at the
 /// quietest moment when `force` is set.
 pub fn find_cut(samples: &[f32], from: usize, to: usize, force: bool) -> Option<usize> {
-    let levels: Vec<f32> = samples.get(from..to)?.chunks_exact(FRAME).map(loudness).collect();
+    let levels: Vec<f32> = samples.get(from..to)?.as_chunks::<FRAME>().0.iter().map(|frame| loudness(frame)).collect();
     let mut sorted = levels.clone();
     sorted.sort_by(f32::total_cmp);
     let (floor, median) = (sorted.get(levels.len() / 10)?, sorted.get(levels.len() / 2)?);

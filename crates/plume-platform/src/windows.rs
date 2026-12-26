@@ -48,6 +48,9 @@ const VK_C: u16 = 0x43;
 /// the key is released (the same trick as AutoHotkey's menu mask key).
 const VK_MASK: u16 = 0xE8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_DIB: u32 = 8;
+const CF_HDROP: u32 = 15;
+const CF_DIBV5: u32 = 17;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Keyboard and mouse hooks
@@ -363,24 +366,52 @@ fn with_clipboard<R>(work: impl FnOnce() -> R) -> Option<R> {
     None
 }
 
-fn read_clipboard_text() -> Option<String> {
-    with_clipboard(|| unsafe {
-        let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
-        let global = HGLOBAL(handle.0);
-        let pointer = GlobalLock(global) as *const u16;
+/// What the clipboard holds in a format, as bytes.
+fn read_format(format: u32) -> Option<Vec<u8>> {
+    unsafe {
+        let global = HGLOBAL(GetClipboardData(format).ok()?.0);
+        let pointer = GlobalLock(global) as *const u8;
         if pointer.is_null() {
             return None;
         }
-        let max = GlobalSize(global) / 2;
-        let mut length = 0;
-        while length < max && *pointer.add(length) != 0 {
-            length += 1;
-        }
-        let text = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+        let bytes = std::slice::from_raw_parts(pointer, GlobalSize(global)).to_vec();
         let _ = GlobalUnlock(global);
-        Some(text)
+        Some(bytes)
+    }
+}
+
+fn read_clipboard_text() -> Option<String> {
+    let bytes = with_clipboard(|| read_format(CF_UNICODETEXT)).flatten()?;
+    let units: Vec<u16> = bytes.as_chunks().0.iter().map(|pair| u16::from_le_bytes(*pair)).take_while(|unit| *unit != 0).collect();
+    Some(String::from_utf16_lossy(&units))
+}
+
+/// The formats worth giving back: text, rich text, pictures, files.
+fn kept_formats() -> [u32; 7] {
+    unsafe {
+        [
+            CF_UNICODETEXT,
+            CF_DIBV5,
+            CF_DIB,
+            CF_HDROP,
+            RegisterClipboardFormatW(w!("HTML Format")),
+            RegisterClipboardFormatW(w!("Rich Text Format")),
+            RegisterClipboardFormatW(w!("PNG")),
+        ]
+    }
+}
+
+fn snapshot() -> Vec<(u32, Vec<u8>)> {
+    with_clipboard(|| kept_formats().into_iter().filter_map(|format| Some((format, read_format(format)?))).collect()).unwrap_or_default()
+}
+
+/// Replaces the whole content of the clipboard.
+fn write_formats(content: &[(u32, Vec<u8>)]) -> bool {
+    with_clipboard(|| {
+        let _ = unsafe { EmptyClipboard() };
+        content.iter().all(|(format, bytes)| set_global(*format, bytes))
     })
-    .flatten()
+    .unwrap_or(false)
 }
 
 fn set_global(format: u32, bytes: &[u8]) -> bool {
@@ -402,51 +433,50 @@ fn set_global(format: u32, bytes: &[u8]) -> bool {
     }
 }
 
-/// `transient`: keep the text out of the clipboard history (Win+V) and of cloud sync.
-fn write_clipboard_text(text: &str, transient: bool) -> bool {
-    let utf16: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
-    with_clipboard(|| unsafe {
-        let _ = EmptyClipboard();
-        let ok = set_global(CF_UNICODETEXT, &utf16);
-        if transient {
-            let zero = 0u32.to_le_bytes();
-            set_global(RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")), &zero);
-            set_global(RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory")), &zero);
-            set_global(RegisterClipboardFormatW(w!("CanUploadToCloudClipboard")), &zero);
+/// `passing`: kept out of the clipboard history (Win+V) and of the cloud.
+fn write_clipboard_text(text: &str, passing: bool) -> bool {
+    let mut content = vec![(CF_UNICODETEXT, text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect())];
+    if passing {
+        for name in [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("CanIncludeInClipboardHistory"), w!("CanUploadToCloudClipboard")] {
+            content.push((unsafe { RegisterClipboardFormatW(name) }, vec![0; 4]));
         }
-        ok
-    })
-    .unwrap_or(false)
+    }
+    write_formats(&content)
 }
 
-pub fn insert_text(text: &str, keep_clipboard: bool) {
-    wait_for_modifiers_released();
-    let saved = if keep_clipboard { read_clipboard_text() } else { None };
-    if !write_clipboard_text(text, true) {
-        log::error!("the clipboard could not be written: nothing inserted");
-        return;
-    }
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    send_keys(&[(VK_CONTROL.0, true), (VK_V, true), (VK_V, false), (VK_CONTROL.0, false)]);
-    if keep_clipboard {
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(900));
-            // Something else was copied in the meantime: leave it alone.
-            if unsafe { GetClipboardSequenceNumber() } == sequence {
-                match saved {
-                    Some(previous) => {
-                        write_clipboard_text(&previous, false);
-                    }
-                    None => {
-                        with_clipboard(|| unsafe {
-                            let _ = EmptyClipboard();
-                        });
-                    }
-                }
-            }
-        });
-    }
+/// Presses Ctrl and a key, in the name of the person.
+fn press_with_control(key: u16) {
+    send_keys(&[(VK_CONTROL.0, true), (key, true), (key, false), (VK_CONTROL.0, false)]);
 }
+
+pub fn insert_text(text: &str, keep_clipboard: bool, _not_taken: Box<dyn FnOnce() + Send>) {
+    const GIVEN_BACK_AFTER: Duration = Duration::from_millis(900);
+    // A second text waits until the clipboard is back from the first.
+    static INSERTING: Mutex<()> = Mutex::new(());
+    let text = text.to_string();
+    let (pressed, when_pressed) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _alone = INSERTING.lock();
+        wait_for_modifiers_released();
+        let before = snapshot();
+        if !write_clipboard_text(&text, true) {
+            log::error!("the clipboard could not be written: nothing inserted");
+            return;
+        }
+        let sequence = unsafe { GetClipboardSequenceNumber() };
+        press_with_control(VK_V);
+        let _ = pressed.send(());
+        std::thread::sleep(GIVEN_BACK_AFTER);
+        // Unless something else was copied meanwhile.
+        if keep_clipboard && unsafe { GetClipboardSequenceNumber() } == sequence {
+            write_formats(&before);
+        }
+    });
+    let _ = when_pressed.recv();
+}
+
+/// The keys of a shortcut follow the layout by themselves on Windows.
+pub fn read_keyboard_layout() {}
 
 pub fn copy_to_clipboard(text: &str) {
     write_clipboard_text(text, false);
@@ -454,18 +484,16 @@ pub fn copy_to_clipboard(text: &str) {
 
 pub fn selected_text_by_copy() -> Option<String> {
     wait_for_modifiers_released();
-    let saved = read_clipboard_text();
-    let before = unsafe { GetClipboardSequenceNumber() };
-    send_keys(&[(VK_CONTROL.0, true), (VK_C, true), (VK_C, false), (VK_CONTROL.0, false)]);
+    let before = snapshot();
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    press_with_control(VK_C);
     std::thread::sleep(Duration::from_millis(200));
-    if unsafe { GetClipboardSequenceNumber() } == before {
+    if unsafe { GetClipboardSequenceNumber() } == sequence {
         return None;
     }
     let text = read_clipboard_text();
-    if let Some(previous) = saved {
-        write_clipboard_text(&previous, false);
-    }
-    text.filter(|t| !t.is_empty())
+    write_formats(&before);
+    text.filter(|text| !text.is_empty())
 }
 
 pub fn cursor_position() -> (f64, f64) {
@@ -844,10 +872,6 @@ unsafe extern "system" fn collect_window(window: HWND, lparam: LPARAM) -> window
     true.into()
 }
 
-pub fn is_app_running(id: &str) -> bool {
-    running_apps().iter().any(|app| app.id.eq_ignore_ascii_case(id))
-}
-
 /// The apps that have a visible window with a title.
 pub fn running_apps() -> Vec<AppInfo> {
     let mut apps: Vec<AppInfo> = Vec::new();
@@ -937,6 +961,21 @@ mod tests {
         press(&mut keys, Hotkey::CtrlWin, VK_LMENU, true);
         press(&mut keys, Hotkey::CtrlWin, VK_LSHIFT, true);
         assert_eq!(press(&mut keys, Hotkey::CtrlWin, VIRTUAL_KEY(VK_V), true).0, vec![InputEvent::Key(Key::PasteLast)]);
+    }
+
+    /// On the clipboard of the machine: these tests run on the machines of the continuous integration.
+    #[test]
+    fn the_previous_clipboard_comes_back_pictures_included() {
+        let text: Vec<u8> = "copié avant\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // A picture of one pixel: a header of 40 bytes, then a colour.
+        let picture = [[40, 1, 1, 1 | 24 << 16, 0, 0, 0, 0, 0, 0].map(u32::to_le_bytes).concat(), vec![1, 2, 3, 0]].concat();
+        assert!(write_formats(&[(CF_UNICODETEXT, text), (CF_DIB, picture.clone())]));
+        let before = snapshot();
+        assert!(write_clipboard_text("dictée", true));
+        assert_eq!(read_clipboard_text().as_deref(), Some("dictée"));
+        assert!(write_formats(&before));
+        assert_eq!(read_clipboard_text().as_deref(), Some("copié avant"));
+        assert!(snapshot().iter().any(|(format, bytes)| *format == CF_DIB && bytes.starts_with(&picture)));
     }
 
     #[test]

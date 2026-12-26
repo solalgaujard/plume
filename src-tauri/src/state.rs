@@ -19,6 +19,7 @@ use plume_platform::{InputListener, Permission, PermissionKind};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_updater::Update;
 use uuid::Uuid;
 
 use crate::controller::Msg;
@@ -69,6 +70,8 @@ pub struct Plume {
     /// What the dictation key means, press after press; and the listener that reads it.
     pub keys: Mutex<HotkeyMachine>,
     pub listener: Mutex<Option<InputListener>>,
+    /// A new version, ready to be installed.
+    pub update: Mutex<Option<Update>>,
     /// Of the last dictations, most recent first.
     pub timings: Mutex<VecDeque<Timing>>,
     pub pill: Pill,
@@ -103,6 +106,7 @@ impl Plume {
             activity: Mutex::default(),
             keys: Mutex::default(),
             listener: Mutex::default(),
+            update: Mutex::default(),
             timings: Mutex::default(),
             pill: Pill::new(app.clone()),
             paths,
@@ -170,6 +174,12 @@ impl Plume {
         self.emit("review_changed", self.review());
     }
 
+    /// Nobody dictates, nor did in the last minutes.
+    pub fn is_quiet(&self, minutes: i64) -> bool {
+        let last = lock(&self.history).entries().first().map(|entry| entry.date);
+        *lock(&self.activity) == Activity::Idle && last.is_none_or(|last| (Utc::now() - last).num_minutes() >= minutes)
+    }
+
     // What the interface sees
 
     pub fn status(&self) -> Value {
@@ -201,6 +211,7 @@ impl Plume {
             "platform": if mac { "macos" } else { "windows" },
             "osVersion": plume_platform::os_version(),
             "version": env!("CARGO_PKG_VERSION"),
+            "update": lock(&self.update).as_ref().map(|update| update.version.clone()),
             "locale": self.locale,
             "glass": mac,
             "shortcuts": {
@@ -210,6 +221,7 @@ impl Plume {
             },
             "hotkeys": hotkeys,
             "permissions": if mac { vec!["microphone", "accessibility"] } else { vec!["microphone"] },
+            "fnKeyFree": plume_platform::fn_key_does_nothing(),
             "microphones": microphones,
             "model": { "name": model.name(), "megabytes": model.megabytes() },
             "languages": std::iter::once(AUTO).chain(OTHER_LANGUAGES).collect::<Vec<_>>(),

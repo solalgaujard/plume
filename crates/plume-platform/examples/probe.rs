@@ -1,5 +1,5 @@
 //! Looks at what the platform layer sees on this machine, without changing anything:
-//!   cargo run -p plume-platform --example probe -- [seconds to listen] [app identifier to look for]
+//!   cargo run -p plume-platform --example probe -- [seconds to listen]
 //! Prints lengths and kinds only, never the text of a field.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,9 +21,6 @@ fn main() {
     println!("char before cursor: {}", if char_before_cursor().is_some() { "yes" } else { "none" });
     println!("selected text: {:?} chars", selected_text().map(|t| t.chars().count()));
     println!("focused field: {}", describe_focus());
-    if let Some(id) = std::env::args().nth(2) {
-        println!("{id} is running: {}", is_app_running(&id));
-    }
     if seconds == 0 {
         return;
     }

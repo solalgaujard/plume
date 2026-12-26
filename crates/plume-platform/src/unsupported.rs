@@ -15,7 +15,8 @@ impl InputListener {
 pub fn front_app() -> FrontApp {
     FrontApp::default()
 }
-pub fn insert_text(_text: &str, _keep_clipboard: bool) {}
+pub fn insert_text(_text: &str, _keep_clipboard: bool, _not_taken: Box<dyn FnOnce() + Send>) {}
+pub fn read_keyboard_layout() {}
 pub fn copy_to_clipboard(_text: &str) {}
 pub fn focused_text() -> Option<String> {
     None
@@ -57,9 +58,6 @@ pub fn app_info(_id: &str) -> Option<AppInfo> {
 }
 pub fn running_apps() -> Vec<AppInfo> {
     Vec::new()
-}
-pub fn is_app_running(_id: &str) -> bool {
-    false
 }
 pub fn describe_focus() -> String {
     String::new()

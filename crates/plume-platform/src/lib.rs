@@ -93,10 +93,18 @@ pub fn front_app() -> FrontApp {
     imp::front_app()
 }
 
-/// Writes `text` where the cursor is: clipboard, paste shortcut, then the previous clipboard comes back when
-/// `keep_clipboard` is set. Returns once the paste shortcut has been sent.
-pub fn insert_text(text: &str, keep_clipboard: bool) {
-    imp::insert_text(text, keep_clipboard);
+/// Writes `text` where the cursor is, through the clipboard. Returns once the paste shortcut has been pressed.
+///
+/// `keep_clipboard`: the previous content comes back once the text has been taken. On a Mac, `not_taken` runs when no
+/// app took it, for want of a field to write in: the text then stays in the clipboard. Windows does not say.
+pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: impl FnOnce() + Send + 'static) {
+    imp::insert_text(text, keep_clipboard, Box::new(not_taken));
+}
+
+/// Finds the keys of the paste and copy shortcuts for the current keyboard. To call on the main thread, once in a while:
+/// the person can change keyboard.
+pub fn read_keyboard_layout() {
+    imp::read_keyboard_layout();
 }
 
 pub fn copy_to_clipboard(text: &str) {
@@ -201,11 +209,6 @@ pub fn app_info(id: &str) -> Option<AppInfo> {
 /// The apps with a window that are running now.
 pub fn running_apps() -> Vec<AppInfo> {
     imp::running_apps()
-}
-
-/// Whether an app with this identifier is running now. Cheap: no icons, no window list.
-pub fn is_app_running(id: &str) -> bool {
-    imp::is_app_running(id)
 }
 
 /// Bytes as base64 (for data URLs), without a dependency.

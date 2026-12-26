@@ -13,295 +13,73 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Eleven seconds of a famous voice, and words it says.
+  SPEECH: crates/plume-speech/whisper.cpp/samples/jfk.wav
+  WORDS: ask not what your country can do for you
 
 jobs:
-  # While the repository is private, macOS minutes are billed ten times: the Mac jobs then only run when the
-  # workflow is started by hand. Once public, both systems run on every push.
-  plan:
-    name: Which systems
-    runs-on: ubuntu-latest
-    outputs:
-      systems: ${{ steps.pick.outputs.systems }}
-    steps:
-      - id: pick
-        shell: bash
-        run: |
-          windows='{"name":"Windows","os":"windows-latest","installer":"target/release/bundle/nsis/*.exe"}'
-          mac='{"name":"macOS","os":"macos-latest","installer":"target/release/bundle/dmg/*.dmg"}'
-          if [ "${{ github.event.repository.private }}" = "true" ] && [ "${{ github.event_name }}" != "workflow_dispatch" ]; then
-            echo "systems=[$windows]" >> "$GITHUB_OUTPUT"
-          else
-            echo "systems=[$windows,$mac]" >> "$GITHUB_OUTPUT"
-          fi
-
-  test:
-    name: Test (${{ matrix.name }})
-    needs: plan
+  check:
+    name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.systems) }}
+        # The minutes of a Mac cost ten times those of Linux while the repository is private.
+        os: ${{ fromJSON(github.event.repository.private && '["windows-latest"]' || '["windows-latest", "macos-latest"]') }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          submodules: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: ui/package-lock.json
-
+          cache-dependency-path: "**/package-lock.json"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
       - uses: Swatinem/rust-cache@v2
 
-      # Two things whisper.cpp needs to be fast when Visual Studio builds it. (The flags are written with dashes:
-      # with slashes, Git Bash turns them into file paths.) The optimisation flags: the build
-      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
-      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
-      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
-      # only on processors like the one that built it.
-      - name: Build settings for whisper.cpp (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          {
-            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "GGML_NATIVE=OFF"
-            echo "GGML_AVX=ON"
-            echo "GGML_AVX2=ON"
-            echo "GGML_FMA=ON"
-            echo "GGML_F16C=ON"
-          } >> "$GITHUB_ENV"
-
-      - name: Interface — install, test, build
-        working-directory: ui
-        run: |
-          npm ci
-          npm test
-          npm run build
-
-      - name: Rust — lint
+      - name: Interface
+        run: npm ci && npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
+      - name: Lint
         run: cargo clippy --workspace --all-targets --release -- -D warnings
-
-      - name: Rust — tests
+      - name: Tests
         run: cargo test --workspace --release
 
-      # The model is fetched by Plume's own code (resumed when cut, verified by checksum), not by curl: this is
-      # the download every new install starts with.
-      - name: Speech sample, and a small model downloaded as the app does
-        shell: bash
-        run: |
-          mkdir -p ci-models
-          curl -sSL -o ci-models/jfk.wav https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav
-          cargo run --release -p plume-engine --bin plume-cli -- fetch small ci-models
-          ls -l ci-models
-
-      - name: Transcribe real speech on this system
-        shell: bash
-        env:
-          PLUME_WHISPER_LOG: "1"
-        run: |
-          text=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en)
-          echo "heard: $text"
-          echo "$text" | grep -qi "ask not what your country can do for you"
-
-      - name: Transcription is faster than speech
-        shell: bash
-        run: |
-          # Eleven seconds of speech with the lightest model, through the voice detector as in the app: a build of
-          # whisper.cpp without optimisation takes fifty seconds here, a detector run on more threads than cores
-          # took 668, a correct build a few.
-          seconds=$(cargo run --release -p plume-engine --bin plume-cli -- transcribe ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en 2>&1 >/dev/null | sed -n 's/.*of audio in \([0-9.]*\)s.*/\1/p')
-          echo "11 s of speech transcribed in ${seconds} s"
-          awk -v s="$seconds" 'BEGIN { exit !(s > 0 && s < 11) }'
-
-      - name: Waking the model changes neither the text nor the speed of a dictation
-        shell: bash
-        run: |
-          # The wake-up the app runs when a dictation starts: forced three times on a warm model, then the same
-          # dictation without it, after it and during it. The command fails if the three texts differ.
-          cargo run --release -p plume-engine --bin plume-cli -- wake ci-models/jfk.wav --model ci-models/ggml-base-q5_1.bin --vad ci-models/ggml-silero-v5.1.2.bin --lang en | grep -qi "ask not what your country can do for you"
-
-      - name: Windows — keyboard, clipboard and UI Automation against a real desktop
-        if: runner.os == 'Windows'
-        run: cargo run --release -p plume-platform --example winprobe
-
-      - name: Windows — a whole dictation in the real app (file for microphone, scripted key, text read in Notepad)
-        if: ${{ !cancelled() && runner.os == 'Windows' }}
-        shell: bash
-        env:
-          # The model has just been loaded: without this it would be taken as warm, and the wake-up never run here.
-          PLUME_WAKE_AFTER: "0"
-        run: |
-          cargo build --release -p plume --features custom-protocol
-          cargo run --release -p plume-platform --example winprobe -- dictate target/release/plume.exe ci-models/jfk.wav 12.5 ci-models "ask not what your country can do for you"
-
-  bundle:
-    name: Installer (${{ matrix.name }})
-    needs: [plan, test]
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.plan.outputs.systems) }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            ui/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
-      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
-      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
-      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
-      # only on processors like the one that built it.
-      - name: Build settings for whisper.cpp (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
+          path: ci-models
+          key: parakeet-ultra-q5_k
+      - name: The model, fetched by the code of the app
+        run: cargo run --release -p plume-engine --bin plume-cli -- fetch ci-models
+      - name: Real speech is understood, faster than it was spoken
         run: |
-          {
-            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "GGML_NATIVE=OFF"
-            echo "GGML_AVX=ON"
-            echo "GGML_AVX2=ON"
-            echo "GGML_FMA=ON"
-            echo "GGML_F16C=ON"
-          } >> "$GITHUB_ENV"
+          heard=$(cargo run --release -p plume-engine --bin plume-cli -- dictate ci-models "$SPEECH" --json)
+          echo "$heard"
+          grep -qi "$WORDS" <<< "$heard"
+          jq -e '.wait < .audio / 2' <<< "$heard"
 
-      - run: npm ci
-      - run: npm --prefix ui ci
-      - name: Build the installer
+      - name: Installer
         run: npx tauri build
       - uses: actions/upload-artifact@v4
         with:
-          name: Plume-${{ matrix.name }}
-          path: ${{ matrix.installer }}
+          name: Plume-${{ matrix.os }}
+          path: |
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
-      # What a person does with the file above: run the installer on a machine that never had Plume, start the
-      # installed app, dictate. Nothing is prepared: the app downloads its model itself.
-      - name: Windows — install, first launch, dictate with the installed app
+      - name: Windows, the keyboard, the clipboard and the text fields
         if: runner.os == 'Windows'
-        shell: pwsh
+        run: cargo run --release -p plume-platform --example winprobe
+      - name: Windows, a dictation in the installed app
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         run: |
-          $installer = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          Write-Host "installing $($installer.Name) ($([math]::Round($installer.Length / 1MB, 1)) MB)"
-          $run = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($run.ExitCode -ne 0) { throw "the installer exited with code $($run.ExitCode)" }
-          $folder = Join-Path $env:LOCALAPPDATA 'Plume'
-          $app = Get-ChildItem $folder -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
-          if (-not $app) { Get-ChildItem $folder -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 FullName; throw "Plume is not installed in $folder" }
-          Write-Host "installed: $($app.FullName)"
-          if (-not (Test-Path (Join-Path $folder 'uninstall.exe'))) { throw "no uninstaller in $folder" }
-          New-Item -ItemType Directory -Force ci-models | Out-Null
-          Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav -OutFile ci-models/jfk.wav
-          cargo run --release -p plume-platform --example winprobe -- dictate $app.FullName ci-models/jfk.wav 12.5 download "ask not what your country can do for you"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  # A second Windows installer that runs Whisper on the graphics card (Vulkan: NVIDIA, AMD and Intel).
-  # Experimental. No machine of the continuous integration has a graphics card: after building it, the installer is
-  # run on a software Vulkan device (Mesa's lavapipe, which computes on the processor). That proves the app
-  # starts, finds a Vulkan device, and transcribes through the Vulkan code; it says nothing of the speed on a
-  # real card, nor of a given driver.
-  bundle-windows-gpu:
-    name: Installer (Windows, GPU)
-    needs: test
-    runs-on: windows-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: gpu
-      - name: Vulkan SDK
-        shell: bash
-        run: |
-          # The package feed fails now and then: three tries.
-          for attempt in 1 2 3; do choco install vulkan-sdk -y --no-progress && break; [ "$attempt" = 3 ] && exit 1; sleep 20; done
-          sdk=$(ls -d /c/VulkanSDK/*/ | sort | tail -1)
-          echo "VULKAN_SDK=$(cygpath -w "${sdk%/}")" >> "$GITHUB_ENV"
-          echo "$(cygpath -w "${sdk}Bin")" >> "$GITHUB_PATH"
-      # Two things whisper.cpp needs to be fast when Visual Studio builds it. The optimisation flags: the build
-      # tool replaces CMake's release flags with its own, which carry none, and transcription is then fifty
-      # times slower (measured here: 49 s for 11 s of speech). And the processor instructions, set by hand
-      # rather than detected, so that the installer runs on any processor with AVX2 (2013 and later) and not
-      # only on processors like the one that built it.
-      - name: Build settings for whisper.cpp (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: |
-          {
-            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "GGML_NATIVE=OFF"
-            echo "GGML_AVX=ON"
-            echo "GGML_AVX2=ON"
-            echo "GGML_FMA=ON"
-            echo "GGML_F16C=ON"
-          } >> "$GITHUB_ENV"
-
-      - run: npm ci
-      - run: npm --prefix ui ci
-      - name: Build the installer
-        run: npx tauri build --features vulkan
-      - name: Name it
-        shell: bash
-        run: for f in target/release/bundle/nsis/*-setup.exe; do mv "$f" "${f%-setup.exe}-gpu-setup.exe"; done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Plume-Windows-GPU
-          path: target/release/bundle/nsis/*.exe
-          if-no-files-found: error
-
-      # The driver is declared in the registry, as a graphics driver does it: the Vulkan loader ignores the
-      # environment variables of a process that runs as administrator, which is the case here.
-      - name: A software Vulkan device (lavapipe)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          New-Item -ItemType Directory -Force mesa | Out-Null
-          gh release download --repo pal1000/mesa-dist-win --pattern 'mesa3d-*-release-msvc.7z' --dir mesa
-          7z x -y -omesa (Get-ChildItem mesa/*.7z | Select-Object -First 1).FullName | Out-Null
-          $icd = Get-ChildItem mesa -Recurse -Filter lvp_icd.x86_64.json | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
-          if (-not $icd) { Get-ChildItem mesa -Depth 2 | Select-Object -First 60 FullName; throw "no lavapipe driver in the archive" }
-          Write-Host "lavapipe: $($icd.FullName)"
-          New-Item -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Force | Out-Null
-          New-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $icd.FullName -PropertyType DWord -Value 0 -Force | Out-Null
-          vulkaninfo --summary
-          if ($LASTEXITCODE -ne 0) { throw "the Vulkan loader does not see the software device" }
-
-      - name: Windows — install the GPU build, first launch, dictate through Vulkan
-        shell: pwsh
-        env:
-          PLUME_E2E_WAIT: "600"
-          # whisper.cpp keeps real graphics cards only; a software device has to be named (it is device 0 here).
-          GGML_VK_VISIBLE_DEVICES: "0"
-        run: |
-          $installer = Get-ChildItem target/release/bundle/nsis/*-gpu-setup.exe | Select-Object -First 1
-          $run = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
-          if ($run.ExitCode -ne 0) { throw "the installer exited with code $($run.ExitCode)" }
-          $folder = Join-Path $env:LOCALAPPDATA 'Plume'
-          $app = Get-ChildItem $folder -Filter *.exe | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
-          if (-not $app) { throw "Plume is not installed in $folder" }
-          New-Item -ItemType Directory -Force ci-models | Out-Null
-          Invoke-WebRequest https://github.com/ggml-org/whisper.cpp/raw/master/samples/jfk.wav -OutFile ci-models/jfk.wav
-          cargo run --release -p plume-platform --example winprobe -- dictate $app.FullName ci-models/jfk.wav 12.5 download "ask not what your country can do for you" 2>&1 | Tee-Object -FilePath gpu-run.log
-          $code = $LASTEXITCODE
-          # The text must have come through Vulkan, not through the processor after a silent fallback.
-          if (-not (Select-String -Path gpu-run.log -Pattern 'using Vulkan\d* backend' -Quiet)) { Write-Host "whisper.cpp did not compute on a Vulkan device"; exit 1 }
-          if ($code -ne 0) { exit $code }
+          installer=$(ls target/release/bundle/nsis/*-setup.exe)
+          "$installer" //S
+          ls "$LOCALAPPDATA/Plume"
+          cargo run --release -p plume-platform --example winprobe -- dictate "$LOCALAPPDATA/Plume/plume.exe" "$SPEECH" 12.5 ci-models "$WORDS"

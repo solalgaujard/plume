@@ -1,7 +1,6 @@
 {
   "name": "plume",
   "private": true,
-  "version": "2.0.2",
   "description": "Local voice dictation for macOS and Windows.",
   "license": "MIT",
   "scripts": {

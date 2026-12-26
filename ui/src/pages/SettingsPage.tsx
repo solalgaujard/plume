@@ -2,7 +2,7 @@ import type { HotkeyId, InterfaceLanguage } from '../backend/contract';
 import { call, updateSettings, useApp } from '../app/store';
 import { permissionsGranted } from '../app/derived';
 import { deviceName } from '../components/Bits';
-import { Button } from '../components/Button';
+import { ActionButton, Button } from '../components/Button';
 import { Segmented, Select, Switch } from '../components/Controls';
 import { PageScaffold, RuledSection, ScrollColumn, SettingRow, StepRow, ToggleRow } from '../components/Layout';
 import { useI18n, type MessageKey } from '../i18n';
@@ -30,7 +30,7 @@ export function SettingsPage() {
         <StepRow done={!!status.permissions.accessibility} title={t('home.step.ax')} detail={t('home.step.axDetail')} button={t('common.allow')}
           onAction={() => { void call('request_permission', { kind: 'accessibility' }); void call('open_system_settings', { pane: 'accessibility' }); }} />
       )}
-      {mac && s.hotkey === 'fn' && (
+      {system.fnKeyFree === false && s.hotkey === 'fn' && (
         <StepRow done={false} optional title={t('set.fnStep')} detail={t('set.fnStepDetail')} button={t('set.openKeyboard')}
           onAction={() => void call('open_system_settings', { pane: 'keyboard' })} />
       )}
@@ -86,6 +86,10 @@ export function SettingsPage() {
           <SettingRow title={t('set.launch', { device })}>
             <Switch label={t('set.launch', { device })} checked={system.launchAtLogin} onChange={(on) => void call('set_launch_at_login', { on })} />
           </SettingRow>
+          <SettingRow title={t('set.version', { version: system.version })} detail={system.update ? t('set.updateReady', { version: system.update }) : null}>
+            {system.update && <ActionButton title={t('set.install')} done={t('set.installing')} kind="primary" onAction={() => call('install_update')} />}
+          </SettingRow>
+          <ToggleRow title={t('set.autoUpdate')} detail={t('set.autoUpdateDetail')} checked={s.autoUpdate} onChange={(autoUpdate) => updateSettings({ autoUpdate })} />
           <SettingRow title={t('set.recordings')} detail={t(mac ? 'set.recordingsDetail' : 'set.recordingsDetailWin', { n: system.recordingsKept })}>
             <Button onClick={() => void call('open_folder', { kind: 'recordings' })}>{t('set.openFolder')}</Button>
           </SettingRow>

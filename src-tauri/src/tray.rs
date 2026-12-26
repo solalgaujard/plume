@@ -48,8 +48,12 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         let name = recording.path.file_name().unwrap_or_default().to_string_lossy();
         again = again.item(&item(&format!("again:{name}"), &format!("{} · {}", moment(recording.date, lang), length(recording.seconds)), true)?);
     }
-    MenuBuilder::new(app)
-        .item(&item("open", lang.pick("Ouvrir Plume", "Open Plume"), true)?)
+    let mut menu = MenuBuilder::new(app);
+    if let Some(update) = lock(&plume.update).as_ref() {
+        let version = &update.version;
+        menu = menu.item(&item("update", lang.pick(&format!("Installer Plume {version}"), &format!("Install Plume {version}")), true)?).separator();
+    }
+    menu.item(&item("open", lang.pick("Ouvrir Plume", "Open Plume"), true)?)
         .separator()
         .item(&item("paste", lang.pick("Recoller la dernière dictée", "Paste the last dictation again"), !recent.is_empty())?)
         .item(&item("correct", lang.pick("Corriger la dernière dictée…", "Correct the last dictation…"), !recent.is_empty())?)
@@ -122,6 +126,9 @@ fn chosen(app: &AppHandle, id: &str) {
     let plume = plume(app);
     match id.split_once(':').unwrap_or((id, "")) {
         ("open", _) => crate::show_main(app),
+        ("update", _) => {
+            std::thread::spawn(move || crate::updater::install(&plume));
+        }
         // The menu closes and the app in front takes the keyboard back.
         ("paste", _) => controller::paste_last(&plume, Duration::from_millis(250)),
         ("correct", _) => {

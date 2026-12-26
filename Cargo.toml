@@ -4,11 +4,11 @@ members = ["crates/plume-core", "crates/plume-speech", "crates/plume-engine", "c
 exclude = ["crates/plume-speech/whisper.cpp"]
 
 [workspace.package]
-version = "2.0.2"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/solalgaujard/plume"
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }

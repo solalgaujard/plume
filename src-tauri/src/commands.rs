@@ -226,6 +226,12 @@ pub fn set_launch_at_login(app: AppHandle, on: bool) -> Reply {
     Ok(())
 }
 
+/// Plume starts again by itself.
+#[tauri::command(async)]
+pub fn install_update(app: AppHandle) {
+    crate::updater::install(&plume(&app));
+}
+
 #[tauri::command(async)]
 pub fn list_apps(app: AppHandle) -> Value {
     let settings = plume(&app).settings();

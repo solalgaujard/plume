@@ -72,6 +72,7 @@ function baseSettings(): Settings {
     polishForStyle: { email: true },
     autoLearn: true,
     idlePill: true,
+    autoUpdate: true,
     autoReview: true,
     seededDefaults: 3,
     interfaceLanguage: 'system',
@@ -84,6 +85,8 @@ export function system(platform: 'macos' | 'windows', glass: boolean): SystemInf
     platform,
     osVersion: mac ? 'macOS 27.3' : 'Windows 11 (26200)',
     version: '2.1.0',
+    update: null,
+    fnKeyFree: mac ? true : null,
     locale: 'fr-FR',
     glass: mac && glass,
     shortcuts: mac
@@ -310,6 +313,8 @@ export function makeState(set: DataSet, opts: { now: Date; platform: 'macos' | '
       total = { words: 48_212, seconds: 21_840, dictations: 1_318, since: iso(new Date(now.getFullYear(), now.getMonth() - 3, 2, 9, 14)) };
   }
   if (opts.platform === 'windows') settings.hotkey = 'ctrlWin';
+  if (set === 'extreme') sys.update = '2.2.0';
+  if (opts.missing && sys.fnKeyFree) sys.fnKeyFree = false;
   const granted = !opts.missing;
   return {
     system: sys,

@@ -3,9 +3,8 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use plume_core::history::HistoryEntry;
 use plume_core::review::{self, Proposals, Status};
 use plume_core::settings::{Settings, WordFix};
@@ -13,32 +12,20 @@ use plume_engine::llm::{self, ClaudeCodeLlm, Llm};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::state::{lock, Activity, Plume};
+use crate::state::{lock, Plume};
 
 /// Dictations given to the model, and characters of each.
 const SAMPLE: usize = 80;
 const LENGTH: usize = 500;
 
-/// Runs the review of the day when the moment is right.
-pub fn schedule(plume: Arc<Plume>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_secs(30 * 60));
-        if is_due(&plume) {
-            run(&plume);
-        }
-    });
-}
-
-fn is_due(plume: &Plume) -> bool {
-    if !plume.settings().auto_review || *lock(&plume.activity) != Activity::Idle || llm::claude_binary().is_none() {
-        return false;
-    }
+/// Runs the review of the day when it is due and the moment is right.
+pub fn tick(plume: &Arc<Plume>) {
     let last = lock(&plume.review).last_run.unwrap_or_default();
-    let history = lock(&plume.history);
-    let new = history.entries().iter().take_while(|entry| entry.date > last).filter(|entry| !entry.command).count();
-    let since = |date: DateTime<Utc>| (Utc::now() - date).num_minutes();
-    // Not in the middle of a series of dictations.
-    since(last) >= 20 * 60 && new >= 8 && history.entries().first().is_some_and(|entry| since(entry.date) >= 2)
+    let new = lock(&plume.history).entries().iter().take_while(|entry| entry.date > last).filter(|entry| !entry.command).count();
+    let is_due = (Utc::now() - last).num_hours() >= 20 && new >= 8;
+    if is_due && plume.settings().auto_review && plume.is_quiet(2) && llm::claude_binary().is_some() {
+        run(plume);
+    }
 }
 
 /// Reviews now, and returns a summary.

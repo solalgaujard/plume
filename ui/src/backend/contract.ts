@@ -72,6 +72,7 @@ export interface Settings {
   autoLearn: boolean;
   autoReview: boolean;
   idlePill: boolean;
+  autoUpdate: boolean;
   seededDefaults: number;
 }
 
@@ -140,8 +141,9 @@ export interface SystemInfo {
   platform: 'macos' | 'windows';
   /** "macOS 27.3", "Windows 11 (26200)". */
   osVersion: string;
-  /** Of Plume. */
+  /** Of Plume, and the new one that can be installed. */
   version: string;
+  update: string | null;
   /** Language of the system ("fr-FR"). */
   locale: string;
   /** The glass of the system sits behind the sidebar and the pill, which leave their area transparent. */
@@ -150,6 +152,8 @@ export interface SystemInfo {
   hotkeys: HotkeyOption[];
   /** The permissions this system asks for. */
   permissions: PermissionKind[];
+  /** On a Mac: a short press of Fn does nothing of its own (it can open the emojis). */
+  fnKeyFree: boolean | null;
   microphones: { uid: string; name: string }[];
   /** The speech model of the spoken language. */
   model: { name: string; megabytes: number };
@@ -271,6 +275,8 @@ export interface Commands {
   /** An empty string removes the key. */
   set_api_key: { args: { key: string }; result: void };
   set_launch_at_login: { args: { on: boolean }; result: void };
+  /** Installs `SystemInfo.update`. Plume starts again by itself. */
+  install_update: { args: undefined; result: void };
   list_apps: { args: undefined; result: AppsReport };
   get_diagnostics: { args: undefined; result: Diagnostics };
   /** Puts the report on the clipboard. */

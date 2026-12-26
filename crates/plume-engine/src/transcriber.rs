@@ -19,6 +19,9 @@ const MARGIN: usize = SAMPLE_RATE / 4;
 /// Turns a piece of a dictation into words.
 pub trait Transcribe: Send + Sync {
     fn transcribe(&self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, EngineError>;
+
+    /// The same, for the eyes only: `None` when the model is in use, or when this machine would take too long.
+    fn glimpse(&self, samples: &[f32], hints: Hints) -> Option<Vec<Word>>;
 }
 
 /// The files of a model on this machine. `detector`: see `Speech::load`.
@@ -48,6 +51,8 @@ pub struct Transcriber {
     files: Mutex<Option<ModelFiles>>,
     /// Held during a computation: there is one at a time.
     loaded: Mutex<Loaded>,
+    /// Seconds the last computation took, for one second of audio.
+    pace: Mutex<f64>,
 }
 
 impl Default for Transcriber {
@@ -64,7 +69,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Transcriber {
     fn with(load: Loader) -> Transcriber {
-        Transcriber { load, files: Mutex::default(), loaded: Mutex::default() }
+        Transcriber { load, files: Mutex::default(), loaded: Mutex::default(), pace: Mutex::default() }
     }
 
     /// Chooses the model of the next dictations.
@@ -133,17 +138,46 @@ impl Transcriber {
     }
 }
 
+impl Transcriber {
+    /// Runs a model on audio with its margins, and notes how long it takes.
+    fn run(&self, model: &mut dyn Model, audio: &[f32], hints: Hints) -> Result<Vec<Word>, Failure> {
+        let started = Instant::now();
+        let words = model.run(audio, hints)?;
+        *lock(&self.pace) = started.elapsed().as_secs_f64() * SAMPLE_RATE as f64 / audio.len() as f64;
+        Ok(words)
+    }
+}
+
+fn with_margins(samples: &[f32]) -> Vec<f32> {
+    [&[0.0; MARGIN], samples, &[0.0; MARGIN]].concat()
+}
+
 impl Transcribe for Transcriber {
+    fn glimpse(&self, samples: &[f32], hints: Hints) -> Option<Vec<Word>> {
+        // The end of the dictation waits for the end of a glimpse.
+        const LONGEST: f64 = 0.25;
+        let mut loaded = self.loaded.try_lock().ok()?;
+        let (model, used) = loaded.as_mut()?;
+        let audio = with_margins(samples);
+        if *lock(&self.pace) * audio.len() as f64 / SAMPLE_RATE as f64 > LONGEST {
+            return None;
+        }
+        *used = Instant::now();
+        let heard = self.run(model.as_mut(), &audio, hints);
+        if heard.is_err() {
+            *loaded = None;
+        }
+        heard.ok()
+    }
+
     fn transcribe(&self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, EngineError> {
-        let mut audio = vec![0.0; MARGIN];
-        audio.extend_from_slice(samples);
-        audio.resize(audio.len() + MARGIN, 0.0);
+        let audio = with_margins(samples);
         let mut loaded = lock(&self.loaded);
         let mut last = None;
         // A graphics card busy with something else can refuse a computation, and the model is then lost with it. A
         // new one is loaded and the piece is done again, the last time on the processor.
         for gpu in [true, true, false] {
-            match self.model(&mut loaded, gpu).and_then(|model| model.run(&audio, hints)) {
+            match self.model(&mut loaded, gpu).and_then(|model| self.run(model.as_mut(), &audio, hints)) {
                 Ok(words) => {
                     if !gpu {
                         *loaded = None; // the next dictation gives the graphics card another chance
@@ -217,6 +251,20 @@ mod tests {
         assert_eq!(*loads.lock().unwrap(), [true, true, false, true]);
 
         assert!(hear(&failing(9).0).is_err());
+    }
+
+    #[test]
+    fn a_glimpse_never_loads_nor_waits() {
+        let (transcriber, loads) = failing(0);
+        let glimpse = |transcriber: &Transcriber| transcriber.glimpse(&[0.1; 100], Hints::default()).is_some();
+        assert!(!glimpse(&transcriber) && loads.lock().unwrap().is_empty());
+        transcriber.prepare();
+        assert!(glimpse(&transcriber));
+        *lock(&transcriber.pace) = 10.0;
+        assert!(!glimpse(&transcriber), "too slow a machine");
+        *lock(&transcriber.pace) = 0.0;
+        let _busy = lock(&transcriber.loaded);
+        assert!(!glimpse(&transcriber));
     }
 
     #[test]

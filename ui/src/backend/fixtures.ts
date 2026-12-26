@@ -71,6 +71,7 @@ function baseSettings(): Settings {
     localModel: '',
     polishForStyle: { email: true },
     autoLearn: true,
+    liveWords: true,
     idlePill: true,
     autoUpdate: true,
     autoReview: true,

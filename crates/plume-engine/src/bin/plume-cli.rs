@@ -24,7 +24,7 @@ use plume_engine::transcriber::Transcriber;
 struct NoLlm;
 
 impl LlmSource for NoLlm {
-    fn llm(&self, _: Engine, _: &Settings) -> Option<Box<dyn Llm>> {
+    fn llm(&self, _: Engine, _: &Settings) -> Option<Arc<dyn Llm>> {
         None
     }
 }

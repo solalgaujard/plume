@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import type { PillAction, PillPhase, PillShape, PillZone, Rect } from '../backend/contract';
 import { PILL_WINDOW } from '../backend/contract';
 import { useI18n } from '../i18n';
+import { LiveWords } from './LiveWords';
 import { SizeSpring, type Vec } from './spring';
 import { Waveform, type LevelSource } from './Waveform';
 
@@ -22,6 +23,8 @@ export interface PillProps {
   /** The hotkey, as written in « Clique ou maintiens Fn pour dicter ». */
   hotkey: string;
   levels: LevelSource;
+  /** The last words heard, while listening. */
+  words?: string;
   /** Board: no animation of the writing bars, no clock. */
   still?: boolean;
   onZones?: (zones: PillZone[]) => void;
@@ -41,7 +44,7 @@ function contentKey(p: PillPhase): string {
   }
 }
 
-export function Pill({ phase, hover, pressed, hotkey, levels, still = false, onZones, onShape }: PillProps) {
+export function Pill({ phase, hover, pressed, hotkey, levels, words = '', still = false, onZones, onShape }: PillProps) {
   const root = useRef<HTMLDivElement>(null);
   const shell = useRef<HTMLDivElement>(null);
   const measure = useRef<HTMLDivElement>(null);
@@ -130,7 +133,7 @@ export function Pill({ phase, hover, pressed, hotkey, levels, still = false, onZ
   // Cross-fade: the leaving content stays 120 ms on top of the new one.
   const [leaving, setLeaving] = useState<{ key: string; node: ReactNode } | null>(null);
   const prev = useRef<{ key: string; node: ReactNode } | null>(null);
-  const live = open ? <Content phase={phase} hotkey={hotkey} hover={hover} pressed={pressed} levels={levels} still={still} clockStill={still} live /> : null;
+  const live = open ? <Content phase={phase} hotkey={hotkey} hover={hover} pressed={pressed} levels={levels} words={words} still={still} clockStill={still} live /> : null;
   useLayoutEffect(() => {
     const p = prev.current;
     if (p && p.key !== (open ? key : 'closed')) {
@@ -155,7 +158,7 @@ export function Pill({ phase, hover, pressed, hotkey, levels, still = false, onZ
     >
       {/* Invisible copy, without zones: it only gives the size to reach. */}
       <div ref={measure} className="pill-measure" aria-hidden>
-        <Content phase={phase} hotkey={hotkey} hover={null} pressed={null} levels={levels} still clockStill={still} />
+        <Content phase={phase} hotkey={hotkey} hover={null} pressed={null} levels={levels} words={words} still clockStill={still} />
       </div>
       {idle && <div ref={startZone} className="pill-start-zone" aria-hidden />}
       <div ref={shell} className="pill-shell" role="status" aria-live="polite">
@@ -174,7 +177,7 @@ const round = (n: number) => Math.round(n * 100) / 100;
 
 /** `still`: nothing moves (the invisible copy, the board). `clockStill`: the clock does not tick, on the board only:
  * the invisible copy must tick too, or the pill never makes room for the clock that appears at 30 s. */
-function Content({ phase, hotkey, hover, pressed, levels, still, clockStill, live = false }: { phase: PillPhase; hotkey: string; hover: PillAction | null; pressed: PillAction | null; levels: LevelSource; still: boolean; clockStill: boolean; live?: boolean }) {
+function Content({ phase, hotkey, hover, pressed, levels, words, still, clockStill, live = false }: { phase: PillPhase; hotkey: string; hover: PillAction | null; pressed: PillAction | null; levels: LevelSource; words: string; still: boolean; clockStill: boolean; live?: boolean }) {
   const { t } = useI18n();
   const zone = (action: PillAction, label: string) => (live ? { 'data-zone': action, 'aria-label': label, role: 'button' } : {});
   switch (phase.kind) {
@@ -189,7 +192,7 @@ function Content({ phase, hotkey, hover, pressed, levels, still, clockStill, liv
       );
     case 'listening':
       return (
-        <div className="pill-active">
+        <div className={words ? 'pill-active has-words' : 'pill-active'}>
           {phase.handsFree && (
             <span className={['pill-cancel', hover === 'cancel' && 'is-hot', pressed === 'cancel' && 'is-pressed'].filter(Boolean).join(' ')} {...zone('cancel', t('pill.cancelLabel'))}>
               <svg width="9" height="9" viewBox="0 0 9 9" aria-hidden><path d="M1.5 1.5l6 6m0-6-6 6" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
@@ -198,6 +201,7 @@ function Content({ phase, hotkey, hover, pressed, levels, still, clockStill, liv
           <span className="pill-dot is-large" />
           {phase.command && <span className="pill-mode">{t('pill.command')}</span>}
           <Waveform source={levels} still={!live || still} />
+          <LiveWords text={words} still={!live || still} />
           <Elapsed since={phase.since} still={clockStill} />
           {phase.handsFree && (
             <span className={['pill-finish', hover === 'finish' && 'is-hot', pressed === 'finish' && 'is-pressed'].filter(Boolean).join(' ')} {...zone('finish', t('pill.finishLabel'))}>

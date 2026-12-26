@@ -151,6 +151,8 @@ pub struct Settings {
     /// Learns from the corrections made by hand; and from a daily review by Claude.
     pub auto_learn: bool,
     pub auto_review: bool,
+    /// The pill shows the words while they are spoken.
+    pub live_words: bool,
     /// The pill stays as a thin line between two dictations.
     pub idle_pill: bool,
     /// Installs the new versions of Plume by itself.
@@ -185,6 +187,7 @@ impl Default for Settings {
             spoken_commands: true,
             auto_learn: true,
             auto_review: true,
+            live_words: true,
             idle_pill: true,
             auto_update: true,
             seeded_defaults: defaults::VERSION,

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use plume_core::lang::Lang;
 use plume_core::settings::{Settings, Style};
@@ -87,6 +87,7 @@ struct Wishes {
 
 pub struct DictationSession {
     pub ctx: Arc<DictationContext>,
+    services: Services,
     buffer: Mutex<Buffer>,
     wishes: Arc<Wishes>,
     transcription: Mutex<Option<JoinHandle<Vec<Option<String>>>>>,
@@ -105,12 +106,13 @@ impl DictationSession {
             std::thread::spawn(move || transcribe_chunks(audio, heard_tx, &ctx, &wishes, transcriber.as_ref()))
         };
         let cleaning = {
-            let (ctx, wishes) = (ctx.clone(), wishes.clone());
+            let (ctx, wishes, services) = (ctx.clone(), wishes.clone(), services.clone());
             std::thread::spawn(move || clean_chunks(heard, &ctx, &wishes, &services))
         };
         let writer = recordings.and_then(Recordings::writer);
         DictationSession {
             ctx,
+            services,
             buffer: Mutex::new(Buffer { samples: Vec::new(), committed: 0, writer, submit: Some(submit), closed: Instant::now() }),
             wishes,
             transcription: Mutex::new(Some(transcription)),
@@ -164,6 +166,44 @@ impl DictationSession {
                 let _ = submit.send(b.samples[start..cut].to_vec());
             }
         }
+    }
+
+    /// While the person speaks: shows the last words heard, and gets the AI ready once the text looks like it needs it.
+    /// Shows nothing on a machine that would take too long.
+    pub fn go_live(self: &Arc<Self>, show: impl Fn(&str) + Send + 'static) {
+        /// How much is listened to again, and how often. A glimpse is followed by five times its length of rest.
+        const WINDOW: usize = 8 * SAMPLE_RATE;
+        const EVERY: Duration = Duration::from_millis(500);
+        let session = self.clone();
+        std::thread::spawn(move || {
+            let DictationSession { ctx, services, .. } = &*session;
+            let hints = Hints { language: &ctx.settings.language, prompt: "" };
+            let mut prepared = None;
+            while let Some((audio, chunk)) = session.latest(WINDOW) {
+                let started = Instant::now();
+                let heard = services.transcriber.glimpse(&audio, hints).filter(|words| !is_noise(words));
+                let text = join_words(&heard.unwrap_or_default());
+                if !text.is_empty() {
+                    show(&text);
+                }
+                // The professional tone always asks the AI, and so does a long text.
+                let polish = ctx.settings.polish(ctx.style) && (!text.is_empty() || seconds(&audio) > 2.0);
+                let wanted = polish || text_rules::needs_ai(&text) || session.duration() > 30.0;
+                let language = if text.is_empty() { ctx.interface } else { Lang::of_text(&text) };
+                if wanted && ctx.settings.ai_enabled(ctx.style) && !session.is_command() && prepared != Some((language, chunk)) {
+                    prepared = Some((language, chunk));
+                    cleanup::prepare(services.llms.as_ref(), &ctx.settings, ctx.style, language);
+                }
+                std::thread::sleep(EVERY.max(started.elapsed() * 5));
+            }
+        });
+    }
+
+    /// The last samples received, and where the current chunk starts. `None` once the person stopped speaking.
+    fn latest(&self, samples: usize) -> Option<(Vec<f32>, usize)> {
+        let b = self.buffer();
+        b.submit.as_ref()?;
+        Some((b.samples[b.samples.len().saturating_sub(samples)..].to_vec(), b.committed))
     }
 
     /// Throws the dictation away, its recording too.
@@ -368,6 +408,15 @@ mod tests {
         text.split(' ').map(|w| Word { text: w.into(), confidence }).collect()
     }
 
+    /// Waits for something that another thread does.
+    fn wait_for(what: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !what() {
+            assert!(started.elapsed() < Duration::from_secs(5), "it never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Answers with the number of the call and the length of the audio, and remembers the prompts.
     #[derive(Default)]
     struct FakeSpeech {
@@ -384,6 +433,10 @@ mod tests {
             prompts.push(hints.prompt.to_string());
             Ok(words(&format!("partie {} de {} secondes", prompts.len(), samples.len() / SAMPLE_RATE), 1.0))
         }
+
+        fn glimpse(&self, _: &[f32], _: Hints) -> Option<Vec<Word>> {
+            None
+        }
     }
 
     /// Hears the same words whatever the audio.
@@ -392,6 +445,10 @@ mod tests {
     impl Transcribe for Hears {
         fn transcribe(&self, _: &[f32], _: Hints) -> Result<Vec<Word>, EngineError> {
             Ok(self.0.clone())
+        }
+
+        fn glimpse(&self, _: &[f32], _: Hints) -> Option<Vec<Word>> {
+            Some(self.0.clone())
         }
     }
 
@@ -542,6 +599,29 @@ mod tests {
         session.append(&speech(3, 0));
         assert!(finish(&session).text.starts_with("Salut Marc"));
         assert!(llm.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn words_show_while_the_person_speaks_and_the_ai_gets_ready() {
+        let live = |heard: &str, style: Style| {
+            let llm = ScriptedLlm::new(vec![]);
+            let services = Services { transcriber: Arc::new(Hears(words(heard, 1.0))), llms: Arc::new(ScriptedSource(llm.clone())), is_ordinary: |_| true };
+            let ctx = DictationContext { style, ..context(|s| (s.engine, s.polish_engine) = (Engine::ClaudeCode, Engine::ClaudeCode)) };
+            let session = Arc::new(DictationSession::new(ctx, services, None));
+            session.append(&speech(3, 0));
+            let shown = Arc::new(Mutex::new(String::new()));
+            let screen = shown.clone();
+            session.go_live(move |text| *screen.lock().unwrap() = text.into());
+            wait_for(|| *shown.lock().unwrap() == heard);
+            session.close();
+            wait_for(|| Arc::strong_count(&session) == 1); // it stops with the speech
+            let prepared = llm.prepared.lock().unwrap().len();
+            prepared
+        };
+        assert_eq!(live("on se voit demain à dix heures", Style::Chat), 0);
+        assert_eq!(live("on se voit demain non pardon jeudi", Style::Chat), 1);
+        assert_eq!(live("on se voit demain à dix heures", Style::Email), 1, "a professional tone always needs it");
+        assert_eq!(live("on se voit demain non pardon jeudi", Style::Code), 0);
     }
 
     #[test]

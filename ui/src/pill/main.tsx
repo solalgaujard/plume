@@ -16,17 +16,25 @@ import { LiveLevels } from './Waveform';
 function LivePill({ backend, initial }: { backend: PillBackend; initial: PillState }) {
   const [state, setState] = useState(initial);
   const [pointer, setPointer] = useState<PillEvents['pill_pointer']>({ hover: null, pressed: null });
+  const [words, setWords] = useState('');
   const levels = useMemo(() => new LiveLevels(), []);
   const phaseKind = useRef(initial.phase.kind);
 
   useEffect(() => {
+    let timer = 0;
     const offs = [
       backend.on('pill_phase', (phase) => {
-        // A new dictation starts with a flat wave.
-        if (phase.kind === 'listening' && phaseKind.current !== 'listening') levels.reset();
+        // A new dictation starts with a flat wave and no words.
+        if (phase.kind === 'listening' && phaseKind.current !== 'listening') {
+          levels.reset();
+          setWords('');
+        }
         phaseKind.current = phase.kind;
-        setState((s) => ({ ...s, phase }));
+        // Most texts are written before the eye could read that they are: the pill only closes.
+        window.clearTimeout(timer);
+        timer = window.setTimeout(() => setState((s) => ({ ...s, phase })), phase.kind === 'processing' ? 250 : 0);
       }),
+      backend.on('pill_words', ({ text }) => setWords(text)),
       backend.on('pill_level', ({ level }) => levels.push(level)),
       backend.on('pill_pointer', setPointer),
       backend.on('pill_config', (c) => setState((s) => ({ ...s, ...c }))),
@@ -73,6 +81,7 @@ function LivePill({ backend, initial }: { backend: PillBackend; initial: PillSta
         pressed={pointer.pressed}
         hotkey={keysText(state.hotkey, i18n)}
         levels={levels}
+        words={words}
         onZones={(z) => {
           zones.current = z;
           void backend.call('pill_set_zones', { zones: z });

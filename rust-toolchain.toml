@@ -1,0 +1,4 @@
+# The same compiler, and the same remarks from clippy, for everyone.
+[toolchain]
+channel = "1.100"
+components = ["clippy"]

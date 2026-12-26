@@ -1,7 +1,7 @@
-//! AI clean-up of a dictation: ask the model, check its answer against the guards, try once more if a capable
-//! model was refused. The prompts, the reading of the reply and the guards are pure and live in `plume-core`;
-//! this module is the part that calls a model.
+//! The AI clean-up of a dictation: asks the model, checks its answer against the guards, and tries once more when a
+//! capable model was refused. The prompts and the guards are in `plume-core`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use plume_core::cleaner;
@@ -11,10 +11,17 @@ use plume_core::settings::{Engine, Settings, Style};
 
 use crate::llm::{Llm, LlmError};
 
-/// Gives the model behind an engine of the settings, or `None` when it cannot be used on this machine
-/// (CLI not installed, no API key).
+/// Gives the model behind an engine of the settings, or `None` when this machine cannot use it (CLI not installed, no API
+/// key).
 pub trait LlmSource: Send + Sync {
-    fn llm(&self, engine: Engine, settings: &Settings) -> Option<Box<dyn Llm>>;
+    fn llm(&self, engine: Engine, settings: &Settings) -> Option<Arc<dyn Llm>>;
+}
+
+/// Gets the AI ready while the person speaks, for a text in this language.
+pub fn prepare(source: &dyn LlmSource, settings: &Settings, style: Style, spoken: Lang) {
+    if let Some(llm) = source.llm(settings.engine_for(style), settings) {
+        llm.prepare(&cleaner::cleanup_prompt(&settings.vocabulary, style, settings.polish(style), spoken));
+    }
 }
 
 /// What the AI did with a piece of dictation (shown in the history).
@@ -28,8 +35,7 @@ pub enum CleanOutcome {
 }
 
 impl CleanOutcome {
-    /// The value written in the history (`ia`). The three prefixes are values of the file, kept in French so
-    /// that the history of the Mac app and of Plume 2 read the same.
+    /// What the history keeps (`ia`). These words are values of its file, in French whatever the interface.
     pub fn note(&self) -> String {
         match self {
             CleanOutcome::Applied(_) => "appliquée".into(),
@@ -122,36 +128,37 @@ pub(crate) mod fakes {
     use super::*;
     use std::sync::Mutex;
 
-    /// A model that answers from a script, one reply per call.
+    /// A model that answers from a script, one reply per call, and remembers what it was asked.
     pub struct ScriptedLlm {
-        pub replies: Mutex<Vec<Result<String, LlmError>>>,
+        replies: Mutex<Vec<Result<String, LlmError>>>,
         pub calls: Mutex<Vec<(String, String)>>,
+        pub prepared: Mutex<Vec<String>>,
     }
 
     impl ScriptedLlm {
-        pub fn new(replies: Vec<Result<&str, LlmError>>) -> std::sync::Arc<ScriptedLlm> {
-            std::sync::Arc::new(ScriptedLlm {
-                replies: Mutex::new(replies.into_iter().rev().map(|r| r.map(str::to_string)).collect()),
-                calls: Mutex::new(Vec::new()),
-            })
+        pub fn new(replies: Vec<Result<&str, LlmError>>) -> Arc<ScriptedLlm> {
+            let replies = Mutex::new(replies.into_iter().rev().map(|r| r.map(str::to_string)).collect());
+            Arc::new(ScriptedLlm { replies, calls: Mutex::default(), prepared: Mutex::default() })
         }
     }
 
-    pub struct Shared(pub std::sync::Arc<ScriptedLlm>);
-
-    impl Llm for Shared {
+    impl Llm for ScriptedLlm {
         fn complete(&self, system: &str, user: &str, _max_tokens: usize) -> Result<String, LlmError> {
-            self.0.calls.lock().unwrap().push((system.to_string(), user.to_string()));
-            self.0.replies.lock().unwrap().pop().unwrap_or(Err(LlmError::Api("script exhausted".into())))
+            self.calls.lock().unwrap().push((system.to_string(), user.to_string()));
+            self.replies.lock().unwrap().pop().unwrap_or(Err(LlmError::Api("script exhausted".into())))
+        }
+
+        fn prepare(&self, system: &str) {
+            self.prepared.lock().unwrap().push(system.to_string());
         }
     }
 
     /// Every engine but `off` answers with the same scripted model.
-    pub struct ScriptedSource(pub std::sync::Arc<ScriptedLlm>);
+    pub struct ScriptedSource(pub Arc<ScriptedLlm>);
 
     impl LlmSource for ScriptedSource {
-        fn llm(&self, engine: Engine, _settings: &Settings) -> Option<Box<dyn Llm>> {
-            (engine != Engine::Off).then(|| Box::new(Shared(self.0.clone())) as Box<dyn Llm>)
+        fn llm(&self, engine: Engine, _settings: &Settings) -> Option<Arc<dyn Llm>> {
+            (engine != Engine::Off).then(|| self.0.clone() as Arc<dyn Llm>)
         }
     }
 }

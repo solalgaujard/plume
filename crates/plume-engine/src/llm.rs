@@ -1,11 +1,10 @@
-//! The language models Plume can ask to clean up a dictation. Three adapters behind one small interface:
-//! Claude through the Claude Code CLI (the user's subscription, no API key), Claude through the API, and any
-//! local server that speaks the OpenAI chat format (Ollama, LM Studio, llama-server).
+//! The language models that can clean up a dictation: Claude through the Claude Code CLI (the subscription of the user, no
+//! key), Claude through the API, and any local server that speaks the OpenAI chat format (Ollama, LM Studio).
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -23,48 +22,121 @@ pub enum LlmError {
 
 pub trait Llm: Send + Sync {
     fn complete(&self, system: &str, user: &str, max_tokens: usize) -> Result<String, LlmError>;
+
+    /// A question with this system prompt is about to come: does now what can be done before it is known.
+    fn prepare(&self, _system: &str) {}
 }
 
 pub const HAIKU: &str = "claude-haiku-5-5";
-pub const SONNET: &str = "claude-sonnet-5-5";
+pub const SONNET: &str = "claude-sonnet-5-6";
 
-// ---------------------------------------------------------------------------------------------------------------
 // Claude through the Claude Code CLI
-// ---------------------------------------------------------------------------------------------------------------
 
-/// `claude -p`: goes through the Claude subscription. About two seconds per call (the round trip, not the start of
-/// the CLI). Run from a neutral folder, with no tools, no MCP servers and no session history.
+/// `claude -p`, from a neutral folder, without tools, MCP servers or session history. Of the two and a half seconds of a
+/// call, one and a half are the start of the CLI: `prepare` takes them out of the wait (`docs/benchmarks.md`).
 pub struct ClaudeCodeLlm {
-    pub model: String,
-    pub effort: String,
-    /// Thinking off: for dictation, where every second counts. The daily review thinks.
-    pub no_thinking: bool,
-    pub timeout: Duration,
+    model: &'static str,
+    effort: &'static str,
+    /// Thinking takes two to four seconds more: for the daily review, not for a dictation.
+    thinks: bool,
+    timeout: Duration,
     /// An empty folder to run the CLI from, so that it loads no project.
-    pub work_dir: PathBuf,
+    work_dir: PathBuf,
+    ready: Arc<Mutex<Option<ClaudeCode>>>,
+}
+
+/// The CLI, started and waiting for its question.
+struct ClaudeCode {
+    system: String,
+    child: Child,
+}
+
+impl Drop for ClaudeCode {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl ClaudeCodeLlm {
-    /// The settings of a dictation clean-up: Haiku, low effort, no thinking (measured: 1.7 to 1.9 s).
+    /// Haiku, without thinking.
     pub fn for_dictation(work_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            model: HAIKU.into(),
-            effort: "low".into(),
-            no_thinking: true,
-            timeout: Duration::from_secs(30),
-            work_dir: work_dir.into(),
-        }
+        Self { model: HAIKU, effort: "low", thinks: false, timeout: Duration::from_secs(30), work_dir: work_dir.into(), ready: Arc::default() }
     }
 
-    /// The settings of the daily review: Sonnet, medium effort, thinking on, four minutes.
+    /// Sonnet, which thinks.
     pub fn for_review(work_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            model: SONNET.into(),
-            effort: "medium".into(),
-            no_thinking: false,
-            timeout: Duration::from_secs(240),
-            work_dir: work_dir.into(),
+        Self { model: SONNET, effort: "medium", thinks: true, timeout: Duration::from_secs(240), work_dir: work_dir.into(), ready: Arc::default() }
+    }
+
+    fn start(&self, system: &str) -> Result<ClaudeCode, LlmError> {
+        let binary = claude_binary().ok_or_else(|| LlmError::Unavailable("Claude Code was not found on this machine".into()))?;
+        let _ = std::fs::create_dir_all(&self.work_dir);
+        let mut command = Command::new(binary);
+        command
+            .args(["-p", "--model", self.model, "--effort", self.effort, "--system-prompt", system, "--tools", "", "--strict-mcp-config"])
+            .args(["--no-session-persistence", "--disable-slash-commands"])
+            .args(["--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+            .current_dir(&self.work_dir)
+            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if !self.thinks {
+            command.env("MAX_THINKING_TOKENS", "0");
         }
+        let child = quiet(&mut command).spawn().map_err(|error| LlmError::Unavailable(format!("Claude Code could not start: {error}")))?;
+        Ok(ClaudeCode { system: system.into(), child })
+    }
+}
+
+impl ClaudeCode {
+    fn ask(mut self, question: &str, timeout: Duration) -> Result<String, LlmError> {
+        let lost = || LlmError::Api("Claude Code: no answer".into());
+        let (Some(mut stdin), Some(stdout)) = (self.child.stdin.take(), self.child.stdout.take()) else { return Err(lost()) };
+        let message = json!({ "type": "user", "message": { "role": "user", "content": question } });
+        writeln!(stdin, "{message}").map_err(|_| lost())?;
+        let (answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            let events = BufReader::new(stdout).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str::<Value>(&line).ok());
+            if let Some(result) = events.into_iter().find(|event| event["type"] == "result") {
+                let _ = answer.send(result);
+            }
+        });
+        // The CLI is closed on return: its answer comes well before it is done.
+        let result = answers.recv_timeout(timeout).map_err(|_| lost())?;
+        match (result["result"].as_str(), result["is_error"] == true || result["subtype"] != "success") {
+            (Some(text), false) => Ok(text.into()),
+            (text, _) => Err(LlmError::Api(format!("Claude Code: {}", text.or(result["subtype"].as_str()).unwrap_or("error")))),
+        }
+    }
+}
+
+impl Llm for ClaudeCodeLlm {
+    fn complete(&self, system: &str, user: &str, _max_tokens: usize) -> Result<String, LlmError> {
+        let ready = lock(&self.ready).take().filter(|ready| ready.system == system);
+        let claude = ready.map_or_else(|| self.start(system), Ok)?;
+        claude.ask(user, self.timeout)
+    }
+
+    fn prepare(&self, system: &str) {
+        const KEPT_FOR: Duration = Duration::from_secs(90);
+        if lock(&self.ready).as_ref().is_some_and(|ready| ready.system == system) {
+            return;
+        }
+        let Ok(claude) = self.start(system) else { return };
+        let id = claude.child.id();
+        *lock(&self.ready) = Some(claude);
+        // The question may never come.
+        let slot = self.ready.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(KEPT_FOR);
+            lock(&slot).take_if(|ready| ready.child.id() == id);
+        });
     }
 }
 
@@ -122,99 +194,15 @@ fn quiet(command: &mut Command) -> &mut Command {
     command
 }
 
-impl Llm for ClaudeCodeLlm {
-    fn complete(&self, system: &str, user: &str, _max_tokens: usize) -> Result<String, LlmError> {
-        let binary = claude_binary().ok_or_else(|| LlmError::Unavailable("Claude Code was not found on this machine".into()))?;
-        let _ = std::fs::create_dir_all(&self.work_dir);
-        let mut command = Command::new(binary);
-        command
-            // Streamed output: the answer arrives about two seconds before the CLI has finished closing.
-            .args(["-p", "--model", &self.model, "--system-prompt", system, "--tools", "", "--strict-mcp-config"])
-            .args(["--no-session-persistence", "--disable-slash-commands", "--output-format", "stream-json", "--verbose"])
-            .args(["--effort", &self.effort, user])
-            .current_dir(&self.work_dir)
-            .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if self.no_thinking {
-            // Haiku thinks by default: 500 to 900 tokens for a 60-word email, two to four seconds more.
-            command.env("MAX_THINKING_TOKENS", "0");
-        }
-        let mut child = quiet(&mut command).spawn().map_err(|e| LlmError::Unavailable(format!("Claude Code could not start: {e}")))?;
-        let stdout = child.stdout.take().ok_or_else(|| LlmError::Api("Claude Code: no output".into()))?;
-        let child = Arc::new(Mutex::new(child));
-
-        // Watchdog: a CLI that hangs must not hold a dictation forever.
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-        let watched = child.clone();
-        let timeout = self.timeout;
-        let watchdog = std::thread::spawn(move || {
-            if done_rx.recv_timeout(timeout).is_err() {
-                let _ = watched.lock().unwrap_or_else(|p| p.into_inner()).kill();
-            }
-        });
-
-        let mut outcome: Option<Result<String, String>> = None;
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-            if event["type"] != "result" {
-                continue;
-            }
-            let failed = event["is_error"] == true || event["subtype"] != "success";
-            let text = event["result"].as_str().map(str::to_string);
-            outcome = Some(if failed {
-                Err(text.or_else(|| event["subtype"].as_str().map(str::to_string)).unwrap_or_else(|| "error".into()))
-            } else {
-                text.ok_or_else(|| "no text in the result".to_string())
-            });
-            break;
-        }
-        // The answer is here: no need to wait for the CLI to close.
-        let _ = done_tx.send(());
-        {
-            let mut child = child.lock().unwrap_or_else(|p| p.into_inner());
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = watchdog.join();
-        match outcome {
-            Some(Ok(text)) => Ok(text),
-            Some(Err(why)) => Err(LlmError::Api(format!("Claude Code: {why}"))),
-            None => Err(LlmError::Api("Claude Code: no answer".into())),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
 // Claude through the API
-// ---------------------------------------------------------------------------------------------------------------
 
 pub struct ClaudeApiLlm {
     pub key: String,
-    pub model: String,
 }
 
 impl ClaudeApiLlm {
-    pub fn new(key: impl Into<String>) -> Self {
-        Self { key: key.into(), model: HAIKU.into() }
-    }
-
-    pub fn request_body(&self, system: &str, user: &str, max_tokens: usize) -> Value {
-        json!({
-            "model": self.model,
-            "max_tokens": max_tokens,
-            // Thinking off: a simple task where latency counts.
-            "thinking": { "type": "disabled" },
-            "output_config": { "effort": "low" },
-            "system": system,
-            "messages": [{ "role": "user", "content": user }],
-        })
-    }
-
-    /// Reads a Messages API reply: the text blocks joined, or why there is none.
-    pub fn read_reply(status: u16, reply: &Value) -> Result<String, LlmError> {
+    /// The text blocks of a reply, or why there is none.
+    fn read_reply(status: u16, reply: &Value) -> Result<String, LlmError> {
         if status != 200 {
             let message = reply["error"]["message"].as_str().unwrap_or("HTTP error");
             return Err(LlmError::Api(format!("Claude: {message}")));
@@ -249,20 +237,23 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: &Value, timeout: Duratio
 
 impl Llm for ClaudeApiLlm {
     fn complete(&self, system: &str, user: &str, max_tokens: usize) -> Result<String, LlmError> {
-        let (status, reply) = post_json(
-            "https://api.anthropic.com/v1/messages",
-            &[("x-api-key", &self.key), ("anthropic-version", "2023-06-01")],
-            &self.request_body(system, user, max_tokens),
-            Duration::from_secs(25),
-        )
-        .map_err(|e| LlmError::Api(format!("Claude: {e}")))?;
+        let body = json!({
+            "model": HAIKU,
+            "max_tokens": max_tokens,
+            // A simple task, where every second counts.
+            "thinking": { "type": "disabled" },
+            "output_config": { "effort": "low" },
+            "system": system,
+            "messages": [{ "role": "user", "content": user }],
+        });
+        let headers = [("x-api-key", self.key.as_str()), ("anthropic-version", "2023-06-01")];
+        let (status, reply) = post_json("https://api.anthropic.com/v1/messages", &headers, &body, Duration::from_secs(25))
+            .map_err(|error| LlmError::Api(format!("Claude: {error}")))?;
         Self::read_reply(status, &reply)
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Local server (OpenAI chat format)
-// ---------------------------------------------------------------------------------------------------------------
+// Local server
 
 pub struct LocalLlm {
     pub url: String,
@@ -270,7 +261,7 @@ pub struct LocalLlm {
 }
 
 impl LocalLlm {
-    pub fn read_reply(status: u16, reply: &Value) -> Result<String, LlmError> {
+    fn read_reply(status: u16, reply: &Value) -> Result<String, LlmError> {
         let content = reply["choices"][0]["message"]["content"].as_str();
         match (status, content) {
             (200, Some(content)) => Ok(strip_thinking(content)),
@@ -309,6 +300,12 @@ impl Llm for LocalLlm {
         let (status, reply) = post_json(&self.url, &[], &body, Duration::from_secs(30))
             .map_err(|_| LlmError::Unavailable("local model: no answer".into()))?;
         Self::read_reply(status, &reply)
+    }
+
+    /// The server loads its model and reads the prompt, which it then remembers.
+    fn prepare(&self, system: &str) {
+        let (llm, system) = (LocalLlm { url: self.url.clone(), model: self.model.clone() }, system.to_string());
+        std::thread::spawn(move || llm.complete(&system, "", 1));
     }
 }
 

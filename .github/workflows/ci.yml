@@ -38,9 +38,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: "**/package-lock.json"
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - run: rustup show # installs the compiler of rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
 
       - name: Interface

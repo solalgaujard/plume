@@ -7,12 +7,14 @@ import { BAR_COUNT, fixedLevels } from './Waveform';
 const wave = fixedLevels(Array.from({ length: BAR_COUNT }, (_, i) => (0.5 + 0.5 * Math.sin(i * 0.9)) * (i % 5 === 0 ? 0.3 : 0.9)));
 const now = Date.now();
 
-const STATES: [string, PillPhase, PillAction | null][] = [
+const STATES: [string, PillPhase, PillAction | null, string?][] = [
   ['Au repos', { kind: 'idle' }, null],
   ['Au repos, sous la souris', { kind: 'idle' }, 'start'],
   ['Écoute (touche tenue)', { kind: 'listening', handsFree: false, command: false, since: now }, null],
   ['Écoute, longue dictée', { kind: 'listening', handsFree: false, command: false, since: now - 84_000 }, null],
   ['Mains libres', { kind: 'listening', handsFree: true, command: false, since: now }, null],
+  ['Mots en direct', { kind: 'listening', handsFree: false, command: false, since: now }, null, 'on se retrouve jeudi à dix heures'],
+  ['Mots en direct, mains libres', { kind: 'listening', handsFree: true, command: false, since: now - 84_000 }, null, 'et tu peux me dire si les photos de la page Projets te vont, on se cale un appel jeudi'],
   ['Commande', { kind: 'listening', handsFree: false, command: true, since: now }, null],
   ['Écriture', { kind: 'processing', command: false }, null],
   ['Message', { kind: 'message', text: 'Appris : Postgres, Margaux', isError: false }, null],
@@ -24,11 +26,11 @@ function Column({ dark, glass }: { dark: boolean; glass: boolean }) {
   return (
     <div className={dark ? 'board-col is-dark' : 'board-col'} data-glass={glass}>
       <div className="board-caption">{glass ? 'verre (simulé)' : 'sans verre'}</div>
-      {STATES.map(([name, phase, hover]) => (
+      {STATES.map(([name, phase, hover, words]) => (
         <div key={name} className="board-cell">
           <div className="board-label">{name}</div>
           <div className="board-frame">
-            <Pill phase={phase} hover={hover} pressed={null} hotkey="Fn" levels={wave} still />
+            <Pill phase={phase} hover={hover} pressed={null} hotkey="Fn" levels={wave} words={words} still />
           </div>
         </div>
       ))}

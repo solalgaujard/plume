@@ -186,6 +186,11 @@ impl Pill {
         let _ = plume.app.emit_to(LABEL, "pill_phase", self.phase());
     }
 
+    /// The last words heard.
+    pub fn say(&self, plume: &Plume, text: &str) {
+        let _ = plume.app.emit_to(LABEL, "pill_words", json!({ "text": text }));
+    }
+
     /// Loudness of the voice, for the wave.
     pub fn push_level(&self, plume: &Plume, level: f32) {
         let _ = plume.app.emit_to(LABEL, "pill_level", json!({ "level": level }));

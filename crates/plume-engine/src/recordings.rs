@@ -77,7 +77,7 @@ impl Recordings {
             let name = path.file_stem()?.to_str()?.get(..19)?;
             let date = Local.from_local_datetime(&NaiveDateTime::parse_from_str(name, STAMP).ok()?).earliest()?;
             let audio = (fs::metadata(&path).ok()?.len() as usize).saturating_sub(HEADER);
-            (path.extension()? == "wav").then(|| Recording { date, seconds: audio as f64 / 2.0 / SAMPLE_RATE as f64, path })
+            (path.extension()? == "wav").then_some(Recording { date, seconds: audio as f64 / 2.0 / SAMPLE_RATE as f64, path })
         };
         let mut list: Vec<Recording> = self.files().filter_map(read).collect();
         list.sort_by_key(|recording| std::cmp::Reverse(recording.date));

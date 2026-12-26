@@ -317,6 +317,8 @@ export const en: Record<MessageKey, string> = {
   'set.sounds': 'Start and end sounds',
   'set.duck': 'Lower the {device} volume',
   'set.duckDetail': 'Music or video playing does not drown out your voice.',
+  'set.liveWords': 'Live words',
+  'set.liveWordsDetail': 'The pill shows what you say while you speak.',
   'set.idlePill': 'Pill at rest',
   'set.idlePillDetail': 'A small line stays visible at the bottom of the screen between dictations.',
   'set.insertion': 'Inserted text',

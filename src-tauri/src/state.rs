@@ -64,6 +64,8 @@ pub struct Plume {
     /// Counts the calls to `setup::prepare`: only the last one goes on.
     pub preparations: AtomicU64,
     pub recordings: Recordings,
+    /// The same one for all the dictations: it can be ready before it is asked.
+    claude_code: Arc<ClaudeCodeLlm>,
     /// To the thread that conducts the dictations.
     pub control: Sender<Msg>,
     pub activity: Mutex<Activity>,
@@ -102,6 +104,7 @@ impl Plume {
             readiness: Mutex::new(Readiness::Ready),
             preparations: AtomicU64::default(),
             recordings: Recordings::new(data.join("enregistrements")),
+            claude_code: Arc::new(ClaudeCodeLlm::for_dictation(paths.neutral())),
             control,
             activity: Mutex::default(),
             keys: Mutex::default(),
@@ -267,12 +270,12 @@ pub fn keycaps(hotkey: Hotkey) -> (&'static [&'static str], &'static str) {
 }
 
 impl LlmSource for Plume {
-    fn llm(&self, engine: Engine, settings: &Settings) -> Option<Box<dyn Llm>> {
+    fn llm(&self, engine: Engine, settings: &Settings) -> Option<Arc<dyn Llm>> {
         match engine {
             Engine::Off => None,
-            Engine::ClaudeCode => llm::claude_binary().map(|_| Box::new(ClaudeCodeLlm::for_dictation(self.paths.neutral())) as Box<dyn Llm>),
-            Engine::Claude => self.api_key().map(|key| Box::new(ClaudeApiLlm::new(key)) as Box<dyn Llm>),
-            Engine::Local => Some(Box::new(LocalLlm { url: settings.local_url.clone(), model: settings.local_model.clone() })),
+            Engine::ClaudeCode => llm::claude_binary().map(|_| self.claude_code.clone() as Arc<dyn Llm>),
+            Engine::Claude => self.api_key().map(|key| Arc::new(ClaudeApiLlm { key }) as Arc<dyn Llm>),
+            Engine::Local => Some(Arc::new(LocalLlm { url: settings.local_url.clone(), model: settings.local_model.clone() })),
         }
     }
 }

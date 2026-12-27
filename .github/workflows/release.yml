@@ -13,6 +13,7 @@ jobs:
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       # One after the other: each adds its line to latest.json, on the same draft.
       max-parallel: 1
@@ -49,6 +50,7 @@ jobs:
         run: |
           keychain=$RUNNER_TEMP/plume.keychain-db
           security create-keychain -p "" "$keychain"
+          security set-keychain-settings "$keychain" # never locks itself: after five minutes, codesign would wait for a password
           security unlock-keychain -p "" "$keychain"
           echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/plume.p12"
           security import "$RUNNER_TEMP/plume.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign

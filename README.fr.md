@@ -67,7 +67,8 @@ Le modèle n'est en mémoire qu'autour d'une dictée : le reste du temps, Plume 
 
 L'audio ne quitte jamais ton ordinateur. Le texte non plus, sauf si tu actives le nettoyage par IA et que tu choisis Claude,
 par ton abonnement [Claude Code](https://claude.com/claude-code) ou une clé API ; un modèle sur ta machine (Ollama, LM
-Studio) sait le faire aussi. Plume va sur le réseau pour télécharger son modèle, et une fois par jour pour demander à GitHub
+Studio) sait le faire aussi. La revue du jour, coupée tant que tu ne l'actives pas, envoie tes dernières dictées à Claude
+Code pour repérer les noms mal entendus. Plume va sur le réseau pour télécharger son modèle, et une fois par jour pour demander à GitHub
 s'il y a une nouvelle version. Son journal contient des durées et des longueurs, jamais ce que tu dis.
 
 La suite (construire Plume, participer, remerciements) est dans la [version anglaise](README.md#build-it).

@@ -64,7 +64,8 @@ The model is in memory only around a dictation: Plume takes some 200 MB the rest
 
 The audio never leaves your computer. The text does not either, unless you turn on the AI clean-up and choose Claude, by your
 [Claude Code](https://claude.com/claude-code) subscription or an API key; a model on your own machine (Ollama, LM Studio)
-does it too. Plume goes on the network to download its model, and once a day to ask GitHub for a new version. Its log holds
+does it too. The daily review, off until you turn it on, sends your latest dictations to Claude Code to find misheard names.
+Plume goes on the network to download its model, and once a day to ask GitHub for a new version. Its log holds
 times and lengths, never what you say.
 
 ## Build it

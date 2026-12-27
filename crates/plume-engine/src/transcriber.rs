@@ -91,13 +91,13 @@ impl Transcriber {
         }
     }
 
-    /// Runs the model once on silence. After an installation, the system prepares the computations of the graphics card
-    /// the first time they run, which takes seconds: better now than in the first dictation.
+    /// Runs the model on silence. After an installation, the system prepares the computations of the graphics card the
+    /// first time they run, which takes seconds: better now than in the first dictation. The second time tells the pace.
     pub fn rehearse(&self) {
         let started = Instant::now();
         let silence = vec![0.0; 2 * SAMPLE_RATE];
-        match self.transcribe(&silence, Hints::default()) {
-            Ok(_) => log::info!("speech model ready, tried in {:.2}s", started.elapsed().as_secs_f64()),
+        match self.transcribe(&silence, Hints::default()).and_then(|_| self.transcribe(&silence, Hints::default())) {
+            Ok(_) => log::info!("speech model ready in {:.2}s, {:.3}s for a second of speech", started.elapsed().as_secs_f64(), *lock(&self.pace)),
             Err(error) => log::error!("the speech model does not work: {error}"),
         }
     }

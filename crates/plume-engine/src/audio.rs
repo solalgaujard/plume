@@ -15,7 +15,7 @@ use cpal::{ErrorKind, FromSample, Sample, SampleFormat, SizedSample, StreamInsta
 use plume_speech::SAMPLE_RATE;
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::resample::{downmix, resample_all, Resampler};
+use crate::resample::{downmix, Resampler};
 use crate::EngineError;
 
 /// Sound the buffer can hold while our thread is kept waiting, in seconds.
@@ -304,19 +304,29 @@ impl LevelMeter {
     }
 }
 
-/// Reads a WAV file of any rate and channel count and returns it as 16 kHz mono.
+/// Reads a WAV file of any rate and channel count, as 16 kHz mono. It is converted second by second: a meeting of two hours
+/// takes gigabytes before.
 pub fn load_wav_16k(path: &Path) -> Result<Vec<f32>, EngineError> {
     let mut reader = hound::WavReader::open(path).map_err(|e| EngineError::Audio(format!("{}: {e}", path.display())))?;
-    let spec = reader.spec();
-    let interleaved: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(Result::ok).collect(),
+    let (spec, frames) = (reader.spec(), reader.duration() as usize);
+    let (rate, channels) = (spec.sample_rate as usize, spec.channels as usize);
+    let mut samples: Box<dyn Iterator<Item = f32>> = match spec.sample_format {
+        hound::SampleFormat::Float => Box::new(reader.samples::<f32>().filter_map(Result::ok)),
         hound::SampleFormat::Int => {
             let scale = 1.0 / (1i64 << (spec.bits_per_sample - 1)) as f32;
-            reader.samples::<i32>().filter_map(Result::ok).map(|s| s as f32 * scale).collect()
+            Box::new(reader.samples::<i32>().filter_map(Result::ok).map(move |s| s as f32 * scale))
         }
     };
-    let mono = downmix(&interleaved, spec.channels as usize);
-    Ok(resample_all(&mono, spec.sample_rate, SAMPLE_RATE as u32))
+    let mut resampler = Resampler::new(spec.sample_rate, SAMPLE_RATE as u32);
+    let mut out = Vec::with_capacity(frames * SAMPLE_RATE / rate.max(1) + SAMPLE_RATE);
+    loop {
+        let second: Vec<f32> = samples.by_ref().take(rate * channels).collect();
+        if second.is_empty() {
+            out.extend(resampler.finish());
+            return Ok(out);
+        }
+        out.extend(resampler.process(&downmix(&second, channels)));
+    }
 }
 
 #[cfg(test)]

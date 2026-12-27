@@ -3,6 +3,8 @@
 mod keys;
 mod text;
 
+use std::fs::File;
+use std::io::{BufWriter, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -256,21 +258,16 @@ pub fn running_apps() -> Vec<AppInfo> {
 
 /// Media Foundation reads what Windows can play. The sound is written as it is: its rate and channels are converted later.
 pub fn convert_to_wav(from: &Path, to: &Path) -> bool {
-    decode(from).and_then(|(format, sound)| {
-        let header = [b"RIFF".as_slice(), &(sound.len() as u32 + 36).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &format, b"data", &(sound.len() as u32).to_le_bytes()];
-        std::fs::write(to, [header.concat(), sound].concat()).map_err(Into::into)
-    })
-    .inspect_err(|error| log::warn!("a file {:?} cannot be read: {error}", from.extension().unwrap_or_default()))
-    .is_ok()
+    decode(from, to).inspect_err(|error| log::warn!("a file {:?} cannot be read: {error}", from.extension().unwrap_or_default())).is_ok()
 }
 
-/// The sound of a file in 16-bit samples, with the 16 bytes that describe its format in a WAV file.
-fn decode(file: &Path) -> windows::core::Result<([u8; 16], Vec<u8>)> {
+/// Writes the sound of a file in 16-bit samples, as it is read: that of a film does not fit in the memory.
+fn decode(from: &Path, to: &Path) -> windows::core::Result<()> {
     const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
-        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file), None)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(from), None)?;
         reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
         reader.SetStreamSelection(AUDIO, true)?;
         let samples = MFCreateMediaType()?;
@@ -281,11 +278,14 @@ fn decode(file: &Path) -> windows::core::Result<([u8; 16], Vec<u8>)> {
         let kind = reader.GetCurrentMediaType(AUDIO)?;
         let (channels, rate) = (kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?, kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?);
         // Uncompressed (1), channels, rate, bytes per second, bytes per frame, 16 bits.
-        let numbers = [1 | (channels << 16), rate, rate * channels * 2, (channels * 2) | (16 << 16)].map(u32::to_le_bytes);
-        let mut format = [0; 16];
-        format.copy_from_slice(numbers.as_flattened());
+        let format = [1 | (channels << 16), rate, rate * channels * 2, (channels * 2) | (16 << 16)].map(u32::to_le_bytes);
+        let header = |sound: u32| {
+            [b"RIFF".as_slice(), &(sound + 36).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), format.as_flattened(), b"data", &sound.to_le_bytes()].concat()
+        };
 
-        let mut sound = Vec::new();
+        let mut wav = BufWriter::new(File::create(to)?);
+        wav.write_all(&header(0))?;
+        let mut written = 0;
         loop {
             let (mut flags, mut sample) = (0, None);
             reader.ReadSample(AUDIO, 0, None, Some(&mut flags), None, Some(&mut sample))?;
@@ -293,11 +293,14 @@ fn decode(file: &Path) -> windows::core::Result<([u8; 16], Vec<u8>)> {
                 let buffer = sample.ConvertToContiguousBuffer()?;
                 let (mut data, mut length) = (std::ptr::null_mut(), 0);
                 buffer.Lock(&mut data, None, Some(&mut length))?;
-                sound.extend_from_slice(std::slice::from_raw_parts(data, length as usize));
+                wav.write_all(std::slice::from_raw_parts(data, length as usize))?;
                 buffer.Unlock()?;
+                written += length;
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                return Ok((format, sound));
+                wav.seek(SeekFrom::Start(0))?;
+                wav.write_all(&header(written))?;
+                return Ok(wav.flush()?);
             }
         }
     }

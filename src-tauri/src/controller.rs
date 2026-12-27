@@ -392,6 +392,8 @@ impl Controller {
             }
             let session = DictationSession::new(ctx, services(&plume), None);
             session.append(&samples);
+            let unreadable = samples.is_empty();
+            drop(samples); // the session has its own
             session.close();
             let result = session.result("");
             if !result.text.is_empty() {
@@ -400,7 +402,7 @@ impl Controller {
                     plume.emit("navigate", json!({ "page": "history" }));
                 }
             }
-            if samples.is_empty() {
+            if unreadable {
                 plume.alert("Ce fichier n'a pas pu être lu", "This file could not be read");
             } else if result.failed && result.text.is_empty() {
                 plume.alert("Transcription ratée", "Transcription failed");

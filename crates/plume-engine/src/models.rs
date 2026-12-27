@@ -154,12 +154,13 @@ impl ModelStore {
             log::info!("downloading model {} ({} MB)", file.name, file.size / 1_000_000);
             let part = self.dir.join(format!("{}.part", file.name));
             let base = done;
-            download(&mirrored(file.url), &part, file.size, |written| progress((base + written) as f64 / total as f64))?;
+            let places = [file.url, &format!("{MIRROR}/{}", file.name)];
+            download(&places, &part, file.size, |written| progress((base + written) as f64 / total as f64))?;
             if let Err(error) = self.accept(file, &part) {
                 // Right size, wrong content: the file was damaged on the way (`accept` removed it). Once more
                 // from the start, then give up.
                 log::warn!("{error}: downloading {} again", file.name);
-                download(&mirrored(file.url), &part, file.size, |written| progress((base + written) as f64 / total as f64))?;
+                download(&places, &part, file.size, |written| progress((base + written) as f64 / total as f64))?;
                 self.accept(file, &part)?;
             }
             done += file.size;
@@ -198,15 +199,8 @@ pub fn sha256_of(path: &Path) -> Result<String, EngineError> {
     Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `PLUME_MODEL_MIRROR` replaces the host, for networks that cannot reach it. The files are verified by checksum
-/// wherever they come from.
-fn mirrored(url: &str) -> String {
-    const HOST: &str = "https://huggingface.co";
-    match std::env::var("PLUME_MODEL_MIRROR") {
-        Ok(mirror) if !mirror.trim().is_empty() => url.replacen(HOST, mirror.trim().trim_end_matches('/'), 1),
-        _ => url.to_string(),
-    }
-}
+/// Our own copies, for the day when the first place does not answer.
+const MIRROR: &str = "https://github.com/solalgaujard/plume/releases/download/models";
 
 /// Attempts in a row that bring nothing before a download gives up. An attempt that received data does not
 /// count: a slow or unstable connection still gets to the end, piece by piece.
@@ -220,13 +214,14 @@ fn retry_delay(attempt: u32) -> Duration {
     }
 }
 
-/// Fetches `url` into `dest`, `size` bytes in all. When the connection drops, the download resumes where it stopped,
-/// even in a later run. `progress` receives the bytes on disk so far. The content is verified by the caller.
-fn download(url: &str, dest: &Path, size: u64, mut progress: impl FnMut(u64)) -> Result<(), EngineError> {
+/// Fetches a file of `size` bytes into `dest`, from the first of its `places` that answers. When the connection drops, the
+/// download resumes where it stopped, even in a later run. `progress` receives the bytes on disk so far. The content is
+/// verified by the caller.
+fn download(places: &[&str], dest: &Path, size: u64, mut progress: impl FnMut(u64)) -> Result<(), EngineError> {
     let mut idle = 0;
     loop {
         let before = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
-        let outcome = fetch(url, dest, size, &mut progress);
+        let outcome = fetch(places[idle as usize % places.len()], dest, size, &mut progress);
         let after = fs::metadata(dest).map(|m| m.len()).unwrap_or(0);
         match outcome {
             Ok(()) if after == size => return Ok(()),
@@ -404,7 +399,7 @@ mod tests {
             _ => ("500 Unexpected", 0, Vec::new()),
         });
         let mut last = 0;
-        download(&url, &dest, 300_000, |written| last = written).unwrap();
+        download(&[&url], &dest, 300_000, |written| last = written).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body());
         assert_eq!(last, 300_000);
         assert_eq!(*ranges.lock().unwrap(), vec![None, Some(150_000)]);
@@ -417,7 +412,7 @@ mod tests {
         // A piece left by an earlier run, then a server that ignores Range.
         fs::write(&dest, &body()[..1000]).unwrap();
         let (url, ranges) = server(|_, _| ("200 OK", 300_000, body()));
-        download(&url, &dest, 300_000, |_| {}).unwrap();
+        download(&[&url], &dest, 300_000, |_| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body());
         assert_eq!(*ranges.lock().unwrap(), vec![Some(1000)]);
     }
@@ -431,9 +426,18 @@ mod tests {
             Some(_) => ("416 Range Not Satisfiable", 0, Vec::new()),
             None => ("200 OK", 300_000, body()),
         });
-        download(&url, &dest, 300_000, |_| {}).unwrap();
+        download(&[&url], &dest, 300_000, |_| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body());
         assert_eq!(*ranges.lock().unwrap(), vec![Some(1000), None]);
+    }
+
+    #[test]
+    fn a_place_that_does_not_answer_leaves_it_to_the_next() {
+        let dest = temp_dir("mirror").join("model.part");
+        let (dead, _) = server(|_, _| ("404 Not Found", 0, Vec::new()));
+        let (alive, _) = server(|_, _| ("200 OK", 300_000, body()));
+        download(&[&dead, &alive], &dest, 300_000, |_| {}).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), body());
     }
 
     #[test]
@@ -441,7 +445,7 @@ mod tests {
         let dir = temp_dir("dead");
         let dest = dir.join("model.part");
         let (url, ranges) = server(|_, _| ("503 Service Unavailable", 0, Vec::new()));
-        let error = download(&url, &dest, 300_000, |_| {}).unwrap_err().to_string();
+        let error = download(&[&url], &dest, 300_000, |_| {}).unwrap_err().to_string();
         assert!(error.contains("0 of 0 MB") || error.contains("stopped"), "{error}");
         assert_eq!(ranges.lock().unwrap().len(), IDLE_ATTEMPTS as usize);
     }
@@ -456,7 +460,7 @@ mod tests {
             let status = if range.is_some() { "206 Partial Content" } else { "200 OK" };
             (status, 300_000 - from, body()[from..(from + 30_000).min(300_000)].to_vec())
         });
-        download(&url, &dest, 300_000, |_| {}).unwrap();
+        download(&[&url], &dest, 300_000, |_| {}).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), body());
         assert_eq!(ranges.lock().unwrap().len(), 10);
     }

@@ -236,7 +236,7 @@ html[data-glass='true'] .side-panel {
   text-align: center;
   border: 1.5px dashed var(--dot);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--background) 92%, transparent);
+  background: color-mix(in srgb, var(--background) 96%, transparent);
   pointer-events: none;
   opacity: 0;
   transition: opacity 140ms var(--ease-out);

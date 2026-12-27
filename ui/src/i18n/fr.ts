@@ -229,7 +229,7 @@ export const fr = {
   'ai.ex.polished': "Pourrais-tu m'envoyer le devis lundi ?",
   'ai.ex.polishedWhat': 'Reformulé avec soin, dans ta voix.',
   'ai.engines': 'Moteurs',
-  'ai.enginesFooter': "Conseillé : Claude par ton abonnement pour les deux, environ 2 secondes, sans clé. Si la sortie de l'IA ne ressemble plus à ta dictée, Plume colle la version sans IA et te le dit.",
+  'ai.enginesFooter': "Conseillé : Claude par ton abonnement pour les deux, environ une seconde, sans clé. Si la sortie de l'IA ne ressemble plus à ta dictée, Plume colle la version sans IA et te le dit.",
   'ai.faithfulEngine': 'Ton fidèle',
   'ai.polishEngine': 'Ton plus pro et mode commande',
   'ai.faithfulEngineLabel': 'Moteur du ton fidèle',

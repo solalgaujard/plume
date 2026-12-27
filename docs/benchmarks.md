@@ -1,91 +1,56 @@
-# Speed and accuracy measurements
+# Speed and accuracy
 
-Measured on 2026-12-04 with `plume-cli bench` on fourteen French dictations of 2 to 12 seconds (synthetic voices,
-268 words in all, known text), Apple M4 Pro. "Word errors" counts substitutions, insertions and deletions against
-the text that was read; most of the remaining errors of the large model are numbers written as digits.
-
-## Same engine as Plume 1
-
-Plume 1 (the Mac-only Swift app, whisper.cpp 1.9.5) and Plume 2 (Rust, whisper.cpp 1.8.3 through `whisper-rs`)
-were run on the same files with the same prompt.
-
-| | Word errors | Identical texts | Average time |
-|---|---|---|---|
-| Plume 1 (Swift) | 10 / 268 (3.7 %) | reference | 0.63 s |
-| Plume 2 (Rust) | 10 / 268 (3.7 %) | 12 of 14, character for character | 0.56 s |
-
-## The fitted window
-
-Whisper encodes a fixed 30-second window whatever the length of the audio; on a slow machine that fixed cost is
-most of the wait. Plume can give Whisper a window fitted to the audio instead (never under 15 seconds).
-
-| Large model | Full window | Fitted, 15 s floor | Fitted, 10 s floor |
-|---|---|---|---|
-| GPU (Metal) | 0.56 s · 10 errors | 0.33 s · 12 errors | not kept |
-| CPU, 8 threads | 3.45 s · 9 errors | 1.23 s · 11 errors | 0.89 s · 24 errors |
-| CPU, 4 threads | 5.43 s · 9 errors | 1.96 s · 11 errors | not measured |
-
-The 15-second floor costs two words in 268 and cuts the wait by 41 % on a GPU and 64 % on a processor. At ten
-seconds the errors more than double: the floor stays at fifteen. Plume turns the fitted window on by itself when
-its start-up speed test takes more than a second (`plume-engine/src/transcriber.rs`).
+Measured in December 2026 on an Apple M4 Pro with 24 GB, whisper.cpp 1.9.6, unless said otherwise.
 
 ## Which model
 
-Processor alone, four threads:
+Read sentences of [FLEURS](https://huggingface.co/datasets/google/fleurs), a public corpus of many speakers. Word errors, after
+removing case and punctuation.
 
-| Model (setting) | Full window | Fitted window |
-|---|---|---|
-| large-v3-turbo q5 ("Large") | 5.43 s · 3.4 % errors | 1.96 s · 4.1 % |
-| small q5 ("Medium") | 1.43 s · 8.2 % | 0.57 s · 10.1 % |
-| base q5 ("Small") | 0.42 s · 21.6 % | 0.18 s · 22.4 % |
+| | French, 300 sentences | French, 60 | English, 60 | German, 60 | Time for the 300 |
+|---|---|---|---|---|---|
+| Whisper large-v3-turbo (q5) | 6.3 % | 6.0 % | 4.3 % | 4.8 % | 261.8 s |
+| Parakeet v3 (q4) | 6.1 % | | | | |
+| **Parakeet Ultra (q5), the one Plume uses** | **5.5 %** | | | | **45.7 s** |
+| Parakeet Ultra (q8) | 5.5 % | 5.0 % | 4.6 % | 3.9 % | |
 
-The medium model makes twice as many mistakes as the large one, the small one five times as many. This is why
-"Automatic" keeps the large model wherever it answers in under 2.5 seconds, and why a GPU build for Windows is
-worth having.
+Parakeet writes what it hears in the language it hears. Whisper guesses a language first, and now and then translates: it was
+the reason to change. It stays for the languages Parakeet does not know.
 
-## A model left unused
+On real dictations by one person, French with English words in it, the two models were compared where they disagreed, by
+listening: 1,611 words, some 75 wrong for Whisper and 30 for Parakeet.
 
-Real dictations on an Apple M4 Pro with 24 GB (large model, GPU, 3 562 chunks over five days), time to transcribe
-the first chunk of a dictation by the time since the previous one:
+## How long it takes
 
-| Since the previous dictation | Dictations | Median | 9 in 10 under |
-|---|---|---|---|
-| under 1 min | 1 089 | 0.63 s | 0.77 s |
-| 1 to 5 min | 283 | 0.67 s | 0.82 s |
-| 5 to 30 min | 89 | 0.76 s | 1.08 s |
-| 30 min to 2 h | 16 | 0.77 s | 2.85 s |
-| over 2 h | 7 | 2.27 s | 4.91 s |
+| | |
+|---|---|
+| Loading the model | 0.26 to 0.9 s, while the person speaks |
+| 5 s of speech | 0.06 to 0.11 s |
+| 5.4 s of speech, processor alone, 4 threads | about 0.5 s |
+| 12 s of speech, Windows, 2 cores of a cloud machine, no graphics card | 2.3 s until the text is written |
+| From the release of the key to the text, in the app, on a busy machine | 0.20 to 0.25 s |
 
-On a MacBook Air M2 with 8 GB and a full swap file, the two dictations of a report took 7.56 s and 5.00 s for ten
-seconds of speech (the second one six minutes after the first), against 0.75 s at the start-up test. The memory
-of the model was not looked at during a dictation: that it is the cause is the best-supported explanation, not a
-proven one.
+With a graphics card kept busy by something else, 5 s of speech take 0.24 s, against 1.3 s for Whisper.
 
-Since 2.0.2 Plume wakes the model when a dictation starts (`WhisperEngine::wake`): one pass of the encoder and one
-step of the decoder, then the voice detector, while the person speaks. Measured on the M4 Pro with
-`plume-cli wake`, on a warm model:
+The model is in memory only around a dictation: about 700 MB, given back three minutes after the last one. Loading it again
+costs less than the system takes to bring back the memory of a program left idle: the version before kept Whisper in memory,
+and waited up to 18 s for it after a long pause.
 
-| | GPU | Processor alone (fitted window) |
-|---|---|---|
-| A wake-up | 0.46 s | 2.9 to 3.4 s |
-| A 3 s dictation, without a wake-up, then after one | 0.49 s, 0.49 s | 2.5 s, 2.6 to 3.9 s (the machine was in use) |
-| The same dictation started 30 ms after a wake-up | 0.91 s, of which 0.42 s waiting | 5.0 s, of which 2.4 s waiting |
+## Cutting long dictations
 
-The text is the same in the three cases. The dictation waits for the whole wake-up, detector included: on a
-Windows machine with two threads, a dictation that ran in Whisper while the detector of the wake-up was still
-running took 27 s instead of 2 (two computations of whisper.cpp at once wait for one another). whisper.cpp cannot
-be stopped inside the encoder, so a dictation shorter than the wake-up waits for its end: the model is therefore only woken when it has not been used for sixty times
-the duration of the start-up test (30 s at least), which keeps a wake-up that was not needed under one part in
-sixty of the time. What the wake-up saves on a cold model is not measured yet: the log now writes each wake-up
-("whisper woken in … after … unused") and, for each chunk, the time of the detector, of the wait for the model
-and of Whisper.
+A dictation is cut at a silence between its 20th and its 29th second, and each piece is transcribed while the next is spoken.
+Against the same audio transcribed in one go, 3.3 % of the words differ; cutting from 12 s, 5.1 %; from 8 s, 5.8 %.
 
-With two spoken languages chosen ("fr+en"), each chunk runs the encoder twice, once to choose the language: 1.03 s
-instead of 0.63 s for twelve seconds of speech on the GPU.
+## Names
 
-## Not measured yet
+`names::restore` changes a word when the model was unsure of it and it sounds like a name of the dictionary. On 1,536 words of
+French sentences without any of these names, and a dictionary of 138, it changes nothing.
 
-- Real microphones and real voices on this version (the Mac-only version logged a median wait of 0.70 s over
-  2 133 real dictations on the same machine).
-- Any Windows machine.
-- English and German accuracy.
+## The AI clean-up
+
+Claude Haiku through the Claude Code CLI, five dictations, median from the end of speech:
+
+| | |
+|---|---|
+| The CLI started when the text is ready | 2.5 s |
+| The CLI started while the person speaks, as Plume does | 1.1 s |

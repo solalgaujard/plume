@@ -30,19 +30,22 @@ use state::{lock, plume, Plume};
 
 /// Plume starts with the session: the window stays closed.
 const HIDDEN_FLAG: &str = "--hidden";
-/// The last line of the log when Plume quits, and the line written at the next start when it is missing.
+/// Written in the log when Plume starts and when it quits; and at the next start, when it did not quit.
+const STARTED: &str = "Plume started";
 const CLOSED: &str = "Plume closed";
 pub const CRASHED: &str = "Plume had stopped without closing";
 
 /// Opens the log, and notes there what no other part of Plume can say: the crash of the last run, a thread that panics.
 fn open_log(paths: &Paths) {
-    let last = recent(&paths.logs, log::Level::Trace, DateTime::<Utc>::MIN_UTC, 1);
+    let last = recent(&paths.logs, log::Level::Trace, DateTime::<Utc>::MIN_UTC, 50);
+    let mut last_run = last.iter().take_while(|entry| !entry.msg.starts_with(STARTED));
+    let crashed = !last.is_empty() && !last_run.any(|entry| entry.msg == CLOSED);
     let _ = log::set_boxed_logger(Box::new(FileLog::new(&paths.logs)));
     log::set_max_level(log::LevelFilter::Debug);
-    if last.first().is_some_and(|entry| entry.msg != CLOSED) {
+    if crashed {
         log::error!("{CRASHED}");
     }
-    log::info!("Plume {} on {}", env!("CARGO_PKG_VERSION"), plume_platform::os_version());
+    log::info!("{STARTED}: {} on {}", env!("CARGO_PKG_VERSION"), plume_platform::os_version());
     std::panic::set_hook(Box::new(|panic| log::error!("{panic}")));
 }
 

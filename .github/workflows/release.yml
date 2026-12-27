@@ -1,67 +1,65 @@
 name: Release
 
-# Push a tag like v2.0.0: the installers for macOS and Windows are built and attached to a draft release,
-# to review and publish by hand.
+# A tag like v2.1.0 builds the installers and the updates, signed, and puts them on a draft release. Plume updates itself
+# from the latest release that is published: read the draft, then publish it.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  installers:
-    name: ${{ matrix.name }}
+  build:
+    name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS (Apple Silicon), os: macos-latest, target: aarch64-apple-darwin }
-          - { name: macOS (Intel), os: macos-latest, target: x86_64-apple-darwin }
-          - { name: Windows, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
+          cache: npm
+          cache-dependency-path: "**/package-lock.json"
+      - run: rustup target add ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # Same processor baseline for every x86 installer: AVX2 (2013 and later), set by hand rather than detected
-      # on the machine that builds.
-      - name: Optimisation flags for whisper.cpp (Windows)
-        if: runner.os == 'Windows'
+      - run: npm ci && npm --prefix ui ci
         shell: bash
+
+      # The same certificate for every version: a Mac keeps the permissions given to Plume from one to the next.
+      - name: The certificate of Plume
+        if: runner.os == 'macOS'
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
         run: |
-          {
-            echo "CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-            echo "CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG"
-          } >> "$GITHUB_ENV"
-      - name: Processor instructions for whisper.cpp (x86)
-        if: matrix.target != 'aarch64-apple-darwin'
-        shell: bash
-        run: |
-          {
-            echo "GGML_NATIVE=OFF"
-            echo "GGML_AVX=ON"
-            echo "GGML_AVX2=ON"
-            echo "GGML_FMA=ON"
-            echo "GGML_F16C=ON"
-          } >> "$GITHUB_ENV"
-      - run: npm ci
-      - run: npm --prefix ui ci
+          keychain=$RUNNER_TEMP/plume.keychain-db
+          security create-keychain -p "" "$keychain"
+          security unlock-keychain -p "" "$keychain"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/plume.p12"
+          security import "$RUNNER_TEMP/plume.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          echo "APPLE_SIGNING_IDENTITY=$(security find-identity -p codesigning "$keychain" | awk '/1\)/ {print $2; exit}')" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.UPDATER_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Plume ${{ github.ref_name }}
-          releaseBody: See the README for what is tested on each system.
           releaseDraft: true
-          prerelease: false
-          args: --target ${{ matrix.target }}
+          updaterJsonPreferNsis: true
+          args: --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":true}}'

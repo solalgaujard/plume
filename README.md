@@ -1,159 +1,110 @@
 # Plume
 
-Voice dictation everywhere you type, on macOS and Windows. Hold a key, speak, release: the text is written where
-your cursor is. Transcription runs on your computer.
+Voice dictation everywhere you type, on macOS and Windows. Hold a key, speak, release: the text is where your cursor is, a
+fifth of a second later on a recent Mac. Everything runs on your computer. Free, open source, no account.
 
 *[Lisez-moi en français](README.fr.md)*
 
-![Plume's home page](docs/images/home-light.png)
-
-## What it does
-
-- **Dictates into any app.** Hold the dictation key (Fn on a Mac, Ctrl+Windows on a PC), speak, release. Double-tap
-  for hands-free.
-- **Runs locally.** Speech is transcribed by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) on your machine.
-  No account, no server, no audio leaving the computer.
-- **Stays fast on long dictations.** Audio is cut at silences and transcribed while you speak; when you stop, only
-  the last few seconds are left to process.
-- **Cleans up what you said.** Local rules remove hesitations and apply your dictionary, spoken commands ("new
-  line") and voice shortcuts. Optionally an AI model fixes punctuation and self-corrections, or rewrites in a more
-  professional tone, per kind of app (code, chat, email). Guards refuse any AI output that no longer says what
-  you said, and fall back to the rules.
-- **Learns your words.** Correct a misspelled name right after dictating and Plume adds it to its dictionary. A
-  daily review can propose more.
-- **Never loses a dictation.** The audio is saved while you speak; a failed or cancelled dictation can be
-  transcribed again from the menu.
-
-![The pill in each of its states](docs/images/pill-states.png)
+![The pill of Plume, with the words as they are spoken](docs/images/live-words.png)
 
 ## Install
 
-Download the installer for your system from the [Releases](../../releases) page.
+**macOS** 13 or later. In Terminal:
 
-**macOS** (13 or later, Apple Silicon or Intel). Open the `.dmg` and drag Plume to Applications. The app is not
-notarised by Apple: the first time, right-click it and choose Open. Plume asks for two permissions: the microphone,
-and Accessibility (to hear the dictation key and paste the text).
+```sh
+curl -fsSL https://raw.githubusercontent.com/solalgaujard/plume/main/install.sh | sh
+```
 
-**Windows** (10 or 11, a processor with AVX2: Intel since 2013, AMD since 2015). Run the `.exe`. Windows SmartScreen warns about an unknown publisher: choose "More info",
-then "Run anyway".
+**Windows** 10 or 11. In PowerShell:
 
-On first launch Plume downloads its speech model (60 to 574 MB depending on the machine, once). A download that is
-cut resumes where it stopped, and Plume keeps trying by itself until it has its model. Once a model is on the
-machine, dictation never waits for the network.
+```powershell
+irm https://raw.githubusercontent.com/solalgaujard/plume/main/install.ps1 | iex
+```
 
-## Use
+Plume then downloads its speech model, once (490 MB), and asks a Mac for two permissions: the microphone, and Accessibility,
+to hear the dictation key and to paste the text. It updates itself. The same commands install over an older version.
+
+There are installers on the [Releases](../../releases/latest) page too. Plume is signed, but not by Apple or Microsoft, whose
+certificates are paid for: a Mac then opens it from System Settings > Privacy & Security > Open Anyway, and Windows from
+"More info" > "Run anyway". The commands above avoid that.
+
+## What it does
+
+- **Writes in any app.** Hold Fn on a Mac, Ctrl+Windows on a PC. Double-tap to keep your hands free.
+- **Shows the words while you speak**, so you know it hears you.
+- **Understands 25 European languages by itself**, French, English, German, Spanish and Italian among them, and never
+  translates one into another. 75 other languages can be chosen in the settings.
+- **Spells your names.** A word it is unsure of, and that sounds like a name of your dictionary, is written as you write it.
+  Correct a name by hand after a dictation: Plume learns it.
+- **Cleans up what you said.** Hesitations go, "new line" makes a new line, your voice shortcuts become whole texts. If you
+  like, an AI takes care of "tomorrow, no sorry, Monday", or writes in a more professional tone in your emails.
+- **Follows spoken orders.** Select a text, hold the key with Ctrl (Shift on Windows), and say "translate this".
+- **Transcribes any audio or video file.** Drop a voice message, a meeting or a video on the window.
+- **Never loses a dictation.** The audio is on the disk while you speak. If the machine stops in the middle, the text is there
+  at the next start.
+
+![The home page of Plume](docs/images/home-light.png)
 
 | | macOS | Windows |
 |---|---|---|
-| Dictate | Hold **Fn**, release to insert | Hold **Ctrl+Windows**, release to insert |
-| Hands-free | Double-tap the key, or key + Space; tap once to finish | same |
-| Command mode (transform the selection, or write a text from an instruction) | Key + **Ctrl** | Key + **Shift** |
+| Dictate | hold **Fn** | hold **Ctrl+Windows** |
+| Hands-free | double-tap, then tap once to finish | same |
+| Give an order | the key + **Ctrl** | the key + **Shift** |
 | Cancel | **Esc** | **Esc** |
 | Paste the last dictation again | **Ctrl+Cmd+V** | **Alt+Shift+V** |
 
-The dictation key can be changed in Settings. A small pill at the bottom of the screen shows what Plume is doing;
-it can be clicked to dictate hands-free, to finish or to cancel.
+## How fast, how right
+
+On an Apple M4 Pro, five seconds of speech take a tenth of a second. On the two cores of a cloud machine running Windows,
+without a graphics card, twelve seconds take a bit more than two.
+
+On 300 French sentences read by many people (7,633 words), Plume gets 5.5 % of the words wrong, against 6.3 % for Whisper
+large-v3-turbo, in a sixth of the time. The method and the other languages are in [docs/benchmarks.md](docs/benchmarks.md).
+
+The model is in memory only around a dictation: Plume takes some 200 MB the rest of the time.
 
 ## Privacy
 
-Audio and transcription never leave your computer. The optional AI clean-up sends the *text* of a dictation to the
-engine you choose:
+The audio never leaves your computer. The text does not either, unless you turn on the AI clean-up and choose Claude, by your
+[Claude Code](https://claude.com/claude-code) subscription or an API key; a model on your own machine (Ollama, LM Studio)
+does it too. Plume goes on the network to download its model, and once a day to ask GitHub for a new version. Its log holds
+times and lengths, never what you say.
 
-| Engine | Where the text goes |
-|---|---|
-| Rules only | nowhere |
-| Claude through Claude Code | Anthropic, through the [Claude Code](https://claude.com/claude-code) CLI and your subscription |
-| Claude through an API key | Anthropic, with your key (stored in the system keychain) |
-| Local model | a server on your machine (Ollama, LM Studio, llama-server) |
+## Build it
 
-Plume's log records lengths and timings, never the text of a dictation.
-
-## Speed
-
-Plume measures the machine at start-up and adapts: number of threads, a shorter Whisper window on slower machines,
-and with the "Automatic" setting a lighter model when the large one would make you wait more than 2.5 seconds.
-A model left unused goes cold on a machine short of memory: Plume wakes it when you start a dictation, while you
-speak.
-Measurements and method: [docs/benchmarks.md](docs/benchmarks.md). In short, on an Apple M4 Pro a six-second
-dictation is transcribed in about half a second; on a processor alone the large model needs about two seconds and
-makes half as many mistakes as the medium one.
-
-## Status
-
-Plume 2 is a rewrite of a Mac-only app in daily use since October 2026. Read this before relying on it.
-
-| | macOS | Windows |
-|---|---|---|
-| Logic (rules, guards, learning, history): ported from the Mac app, 250 checks, compared against it on real data | tested | same code, tested on every change on a Windows machine (Windows Server 2025, the base of Windows 11 24H2) |
-| Transcription | same texts as the Mac app on 12 of 14 test dictations | real speech transcribed on every change, faster than it was spoken |
-| Keyboard hook, paste, reading the field | tested | tested on every change against Notepad |
-| A whole dictation in the real app (key, audio, text inserted, focus left alone) | tested with a scripted key and an audio file | tested the same way on every change |
-| First launch on a machine that never had Plume: the installer, the model downloaded by the app, then a dictation | first launch tested by hand, with the network cut and coming back; the disk image is not run by a test | the installer is run on every change, and the installed app downloads its model and dictates |
-| Real microphone, real voice, daily use | used daily by its author | **not yet used by a person** |
-| GPU acceleration | Metal | a separate installer (Vulkan). Run on every change on a software Vulkan device: it installs, computes through Vulkan and writes the right text. **Never run on a real graphics card** |
-
-If you try Plume on Windows, the Diagnostics page has a "Copy report" button: an issue with that report is the most
-useful thing you can send.
-
-## Build from source
-
-You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 or later, and CMake. On Windows also the
-Visual Studio C++ build tools and LLVM (for `bindgen`), and these variables set before building. Without the
-first two, whisper.cpp is compiled without optimisation and transcription is fifty times slower; the others fix
-the processor instructions it uses.
-
-```
-set CMAKE_C_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG
-set CMAKE_CXX_FLAGS_RELEASE=-MT -O2 -Ob2 -DNDEBUG
-set GGML_NATIVE=OFF & set GGML_AVX=ON & set GGML_AVX2=ON & set GGML_FMA=ON & set GGML_F16C=ON
-```
+You need [Rust](https://rustup.rs), [Node.js](https://nodejs.org) 22 and CMake; on Windows, the C++ build tools of Visual
+Studio.
 
 ```sh
-npm install && npm run setup     # Tauri CLI and the interface's dependencies
-npm run dev                      # run Plume with live reload of the interface
-npm run build                    # build the installer for this system
-npm test                         # every test: Rust workspace and interface
+git clone --recurse-submodules https://github.com/solalgaujard/plume && cd plume
+npm install && npm run setup
+npm run dev                       # Plume, with live reload of the interface
+npm run build                     # the installer for this system
+npm test                          # every test
 ```
 
-Useful when working on the engine, without any window:
+On a Mac, sign what you build with an identity of your own, or macOS asks for the permissions again at every build:
+`scripts/local-signing.sh target/release/bundle/macos/Plume.app`.
 
-```sh
-cargo run --release -p plume-engine --bin plume-cli -- transcribe speech.wav --model ggml-base-q5_1.bin --lang en
-cargo run --release -p plume-engine --bin plume-cli -- dictate speech.wav --model … --vad …   # a whole dictation as the app runs it (cut at silences, chained)
-cargo run --release -p plume-engine --bin plume-cli -- bench folder-of-wav --model … --json out.json
-cargo run --release -p plume-engine --bin plume-cli -- wake speech.wav --model … --vad …   # what waking the model costs, and that it changes no text
-cargo run --release -p plume-engine --bin plume-cli -- fetch small models/     # download a model as the app does
-cargo run -p plume-platform --example probe -- 5      # what the platform layer sees on this machine
-```
-
-Environment variables for testing: `PLUME_DATA_DIR` (keep all data in one folder; such a copy runs beside an
-installed Plume), `PLUME_FEED_WAV` (a WAV file takes the place of the microphone), `PLUME_PAGE` (open the window on a
-page), `PLUME_PILL_LIFT` (raise the pill), `PLUME_WAKE_AFTER` (seconds without a dictation after which the model is
-woken when one starts; 0 wakes it every time). `PLUME_MODEL_MIRROR` replaces `https://huggingface.co` as the place the
-models are downloaded from, for networks that cannot reach it (the files are verified by checksum either way).
-
-## How it is built
-
-One code base. The compiler keeps the direction of the dependencies: each crate only knows the ones below it.
-
-| Crate | What it holds |
+| Folder | What it holds |
 |---|---|
-| `crates/plume-core` | Everything that can be decided without a system or a window: text rules, guards on AI output, learning from edits, the dictation-key state machine, chunking at silences, settings, the append-only history. Pure and tested. |
-| `crates/plume-engine` | From microphone to text: audio capture, whisper.cpp, the chunked pipeline, AI clean-up and its three engines, model downloads, safety recordings. Has a command-line bench. |
-| `crates/plume-platform` | What Plume needs from the system, one small interface with an adapter per system: the dictation key, text insertion, the app and field in front, permissions. |
-| `src-tauri` | The app: windows, pill, menu bar, and the commands the interface calls. |
-| `ui` | The interface (React, TypeScript, hand-written CSS), served to both windows. Its contract with the app is one file, `ui/src/backend/contract.ts`, with a mock engine for working in a browser. |
+| `crates/plume-core` | what can be decided without a microphone, a system or a window: the rules, the names, the guards on the AI, the dictation key, the history |
+| `crates/plume-speech` | speech recognition: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) behind a small safe interface |
+| `crates/plume-engine` | from the microphone to the text, without a window. `plume-cli` runs it from a terminal |
+| `crates/plume-platform` | what Plume needs from macOS and from Windows |
+| `src-tauri` | the app: the window, the pill, the menu bar |
+| `ui` | the interface. `npm --prefix ui run dev` shows it in a browser, with a pretend app behind |
 
-On macOS the sidebar and the pill sit on the system's glass (Liquid Glass on macOS 26, vibrancy before); on Windows
-they paint their own surfaces. The design direction and what it borrows from which apps is written down in
-[docs/design.md](docs/design.md).
+For tests: `PLUME_DATA_DIR` keeps all the data in one folder, and such a Plume runs beside the installed one;
+`PLUME_FEED_WAV` puts a WAV file in place of the microphone. See [CONTRIBUTING.md](CONTRIBUTING.md) and, for the look of
+things, [docs/design.md](docs/design.md).
 
-## Credits
+## Thanks
 
-Speech recognition by [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and OpenAI's Whisper models; voice
-detection by Silero VAD; the app shell is [Tauri](https://tauri.app); the wordmark is set in Bodoni Moda (SIL Open
-Font License). Plume started as a free, local take on Wispr Flow.
-
-## License
+Plume listens with Parakeet Ultra by [Moondream](https://moondream.ai), made from
+[parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA and converted by LaToucheCarre
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), and with [Whisper](https://github.com/openai/whisper) by OpenAI
+and [Silero VAD](https://github.com/snakers4/silero-vad) for the other languages. whisper.cpp runs them all.
+[Tauri](https://tauri.app) holds the app together. The wordmark is set in Bodoni Moda (SIL Open Font License).
 
 [MIT](LICENSE).

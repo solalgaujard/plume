@@ -218,7 +218,7 @@ export const en: Record<MessageKey, string> = {
   'ai.ex.polished': 'Could you send me the quote on Monday?',
   'ai.ex.polishedWhat': 'Carefully rephrased, in your voice.',
   'ai.engines': 'Engines',
-  'ai.enginesFooter': 'Recommended: Claude through your subscription for both, about 2 seconds, no key. If the AI output no longer looks like your dictation, Plume pastes the version without AI and tells you.',
+  'ai.enginesFooter': 'Recommended: Claude through your subscription for both, about a second, no key. If the AI output no longer looks like your dictation, Plume pastes the version without AI and tells you.',
   'ai.faithfulEngine': 'Faithful tone',
   'ai.polishEngine': 'Polished tone and command mode',
   'ai.faithfulEngineLabel': 'Engine of the faithful tone',

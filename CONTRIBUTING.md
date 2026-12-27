@@ -1,17 +1,16 @@
 # Contributing
 
-Thank you for helping. A few things make a change easy to accept.
+Thank you for helping. What makes a change easy to accept:
 
-- **Run the tests**: `npm test` runs the Rust workspace and the interface. `cargo clippy --workspace --all-targets
-  -- -D warnings` must be clean.
-- **Put the code where it belongs.** If it can be decided without a system or a window, it goes in `plume-core`
-  with a test. If it talks to the system, it goes behind the interface of `plume-platform`, for every system (an
-  honest "not available" is fine). The app crate wires things together.
-- **Text rules are per language and measured.** A new rule comes with examples that pass and, when it touches
-  French, must leave the existing checks unchanged.
-- **The interface follows [docs/design.md](docs/design.md).** Look at it in both themes and at both window sizes
-  (`npm --prefix ui run shots` takes the screenshots, `run motion` the animations frame by frame, `run probe` the
-  time a click takes to be painted).
-- **Say what you verified** in the pull request, and on which system. Windows reports are especially welcome:
-  include the report from the Diagnostics page.
-- **Never commit real dictations**, names or recordings. Test data is invented.
+- **It is as small as it can be.** Remove before you add. A comment says what the code cannot, in the present.
+- **It is where it belongs.** What can be decided without a system or a window goes in `plume-core`, with a test. What talks
+  to the system goes behind the interface of `plume-platform`, for every system.
+- **The checks pass**: `npm test`, and `cargo clippy --workspace --all-targets -- -D warnings`.
+- **What was seen is said**: on which system, with which app in front. Changes to speech come with figures
+  (`plume-cli dictate`, see [docs/benchmarks.md](docs/benchmarks.md)).
+- **The interface follows [docs/design.md](docs/design.md)**, in both themes and at both sizes: `npm --prefix ui run shots`
+  photographs every page, `run motion` the animations, and `run probe` times the clicks.
+- **No real dictation, name or recording is ever committed.** Test data is invented.
+
+Something does not work? In Plume, Diagnostics > Copy the report, and paste it in an issue, with the app you were dictating
+into. The report never holds what you said.

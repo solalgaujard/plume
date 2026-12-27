@@ -224,7 +224,9 @@ export function mockPillBackend(): MockPill {
   }
   if (name === 'words') {
     // As it comes from a real voice: eight seconds of words at most, and an ending that can change.
-    const words = "salut Julien, on a fini la maquette du site, dis-moi si les photos de la page Projets te vont, et on se cale un appel jeudi matin".split(' ');
+    const words = (state.interfaceLanguage === 'en'
+      ? 'hi Julien, the mockup of the website is done, tell me if the photos of the Projects page work for you, and we can have a call on Thursday morning'
+      : 'salut Julien, on a fini la maquette du site, dis-moi si les photos de la page Projets te vont, et on se cale un appel jeudi matin').split(' ');
     let said = 0;
     const talk = setInterval(() => {
       said = Math.min(words.length, said + 1 + (said % 3));

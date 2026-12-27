@@ -186,6 +186,8 @@ mod mac {
         let _: () = msg_send![window, setStyleMask: mask | NONACTIVATING_PANEL];
         let _: () = msg_send![window, setFloatingPanel: true];
         let _: () = msg_send![window, setHidesOnDeactivate: false];
+        // Plume hides to give the keyboard back to an app: the pill stays.
+        let _: () = msg_send![window, setCanHide: false];
         let _: () = msg_send![window, setBecomesKeyOnlyIfNeeded: true];
     }
 

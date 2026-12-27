@@ -42,8 +42,12 @@ fn says_something(text: &str) -> bool {
 
 /// Writes the words of the dictionary's corrections.
 pub fn apply_fixes(text: &str, fixes: &[WordFix]) -> String {
-    let fixes = fixes.iter().filter(|fix| says_something(&fix.from));
-    fixes.fold(text.to_string(), |text, fix| re::replace(&re::words(fix.from.trim(), r"[\s-]+", re::literal), &text, &fix.to))
+    // A rule takes a while to prepare, a dictionary holds hundreds of them, and few concern this text.
+    let concerns = |fix: &WordFix, text: &str| {
+        let (from, text) = (fix.from.to_lowercase(), text.to_lowercase());
+        says_something(&from) && from.split(|c: char| !c.is_alphanumeric()).all(|word| text.contains(word))
+    };
+    fixes.iter().fold(text.to_string(), |text, fix| if !concerns(fix, &text) { text } else { re::replace(&re::words(fix.from.trim(), r"[\s-]+", re::literal), &text, &fix.to) })
 }
 
 static SPOKEN: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {

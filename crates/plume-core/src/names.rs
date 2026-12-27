@@ -29,16 +29,14 @@ pub fn restore(words: &[(&str, f32)], dictionary: &[String], is_ordinary: &dyn F
     let mut found = Vec::new();
     for (start, first) in atoms.iter().enumerate().filter(|(_, atom)| atom.confidence < SURE) {
         let mut confidence = first.confidence;
-        let mut ordinary = true;
         for end in start..atoms.len().min(start + 5) {
             let atom = &atoms[end];
             if atom.confidence >= SURE || (end > start && ends_a_clause(&text[atoms[end - 1].span.end..atom.span.start])) {
                 break;
             }
             confidence = confidence.min(atom.confidence);
-            ordinary &= is_ordinary(&text[atom.span.clone()]);
             if !in_an_address(&text, first.span.start, atom.span.end) {
-                found.push(Heard { span: start..end + 1, confidence, ordinary });
+                found.push(Heard { span: start..end + 1, confidence });
             }
         }
     }
@@ -47,7 +45,12 @@ pub fn restore(words: &[(&str, f32)], dictionary: &[String], is_ordinary: &dyn F
         .iter()
         .filter_map(|heard| {
             let span = atoms[heard.span.start].span.start..atoms[heard.span.end - 1].span.end;
-            let (gap, name) = closest(&text[span.clone()], heard, &names)?;
+            let words = &text[span.clone()];
+            let (mut gap, mut name) = closest(words, heard, false, &names)?;
+            // Asked last: the system takes a while to answer, and few words sound like a name.
+            if atoms[heard.span.clone()].iter().all(|atom| is_ordinary(&text[atom.span.clone()])) {
+                (gap, name) = closest(words, heard, true, &names)?;
+            }
             Some((gap, span, name))
         })
         .collect();
@@ -88,12 +91,11 @@ fn in_an_address(text: &str, start: usize, end: usize) -> bool {
 struct Heard {
     span: Range<usize>,
     confidence: f32,
-    ordinary: bool,
 }
 
 /// The name that sounds the closest to `text`, if one is close enough.
-fn closest<'a>(text: &str, heard: &Heard, names: &[(&'a String, Vec<Sound>)]) -> Option<(f32, &'a str)> {
-    let (share, most) = tolerance(heard.confidence, heard.ordinary);
+fn closest<'a>(text: &str, heard: &Heard, ordinary: bool, names: &[(&'a String, Vec<Sound>)]) -> Option<(f32, &'a str)> {
+    let (share, most) = tolerance(heard.confidence, ordinary);
     let heard_sound = sound(text);
     names
         .iter()

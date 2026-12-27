@@ -35,6 +35,10 @@ const STARTED: &str = "Plume started";
 const CLOSED: &str = "Plume closed";
 pub const CRASHED: &str = "Plume had stopped without closing";
 
+fn is_hidden() -> bool {
+    std::env::args().any(|arg| arg == HIDDEN_FLAG)
+}
+
 /// Opens the log, and notes there what no other part of Plume can say: the crash of the last run, a thread that panics.
 fn open_log(paths: &Paths) {
     let last = recent(&paths.logs, log::Level::Trace, DateTime::<Utc>::MIN_UTC, 50);
@@ -119,7 +123,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let plume = Arc::new(Plume::new(app, paths, control));
     app.manage(plume.clone());
 
-    create_main_window(app, !std::env::args().any(|arg| arg == HIDDEN_FLAG))?;
+    create_main_window(app, !is_hidden())?;
     pill::create(app)?;
     tray::create(app)?;
     {
@@ -154,6 +158,11 @@ fn close(plume: &Plume) {
 
 fn main() {
     let mut builder = tauri::Builder::default();
+    // Started in the background, Plume leaves the keyboard to the app in front.
+    #[cfg(target_os = "macos")]
+    if is_hidden() {
+        builder = builder.activate_ignoring_other_apps(false);
+    }
     // A second launch shows the window of the first. One with a data folder of its own is another Plume.
     if std::env::var_os("PLUME_DATA_DIR").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)));

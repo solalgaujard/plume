@@ -1,0 +1,44 @@
+name: Install
+
+# The lines of the README, on machines that have never seen Plume: after each release, and by hand.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+jobs:
+  mac:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+      - name: The line of the README
+        run: eval "$(grep -m 1 'install.sh | sh' README.md)"
+      - name: Plume runs, and fetches its speech model
+        run: |
+          log=~/Library/Logs/Plume/plume.log
+          for _ in $(seq 120); do grep -qs "speech model ready" "$log" && break; sleep 5; done
+          cat "$log"
+          grep -q "speech model ready" "$log"
+          pgrep -x plume
+
+  windows:
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - name: The line of the README
+        shell: powershell # the one that comes with Windows
+        run: Invoke-Expression (Select-String -Path README.md -Pattern 'install.ps1 \| iex').Line
+      - name: A dictation, with the speech model Plume fetches
+        shell: bash
+        run: |
+          taskkill //IM plume.exe //F # started by the installation: two of them would write twice
+          cargo run --release -p plume-platform --example winprobe -- dictate "$LOCALAPPDATA/Plume/plume.exe" \
+            crates/plume-speech/whisper.cpp/samples/jfk.wav 12.5 download "ask not what your country can do for you"

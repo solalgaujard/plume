@@ -1,0 +1,32 @@
+name: Models
+
+# Our own copies of the speech models, on a release of their own: Plume fetches them there when their first place does not
+# answer (`crates/plume-engine/src/models.rs`). By hand, when a model changes.
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The files the code names, with the checksums it knows
+        run: |
+          sed '/cfg(test)/,$d' crates/plume-engine/src/models.rs | grep -oE '"(https://huggingface[^"]+|[0-9a-f]{64})"' | tr -d '"' | paste - - |
+          while read -r url sum; do
+            curl -fLOsS --retry 3 "$url"
+            sha256sum -c <<< "$sum  $(basename "$url")"
+          done
+      # A pre-release is never the latest one, which Plume and the install lines look for.
+      - name: The release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view models || gh release create models --prerelease --title "Speech models" --notes "Copies of the speech models of Plume, for the day their first place does not answer.
+
+          - Parakeet Ultra by [Moondream](https://huggingface.co/moondream/parakeet-ultra), made from [parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) by NVIDIA, converted to ggml by [LaToucheCarre](https://huggingface.co/LaToucheCarre/LaToucheCarre-Voix-S-Parakeet-Ultra-0.6B-Q5_K-GGML): [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+          - Whisper large-v3-turbo by [OpenAI](https://github.com/openai/whisper), converted to ggml by [whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp): MIT
+          - [Silero VAD](https://github.com/snakers4/silero-vad): MIT"
+          gh release upload models ./*.bin --clobber

@@ -9,7 +9,7 @@
 # few seconds: do not type meanwhile.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-WAV="${1:?speech.wav}"; HOLD="${2:?seconds}"; MODELS="${3:?folder with ggml-*.bin}"
+WAV="${1:?speech.wav}"; HOLD="${2:?seconds}"; MODELS="$(cd "${3:?folder with ggml-*.bin}" && pwd)"
 BIN="${PLUME_BIN:-$HERE/../../target/release/plume}"
 WORK="${PLUME_E2E_DIR:-${TMPDIR:-/tmp}/plume-e2e}"
 LOG="$WORK/data/logs/plume.log"

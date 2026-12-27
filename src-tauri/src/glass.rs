@@ -98,8 +98,8 @@ mod mac {
     static PILL_INK: AtomicUsize = AtomicUsize::new(0);
     /// The system glass takes the look of what is behind it: alone, it turns light on a white page and the
     /// light writing of the pill disappears. A light layer of ink under it keeps it dark everywhere while
-    /// still letting the background show (text contrast measured at 5.1 on a white page with this value).
-    const INK_OPACITY: f64 = 0.42;
+    /// still letting the background show: enough to read the words on a white page.
+    const INK_OPACITY: f64 = 0.68;
 
     /// A plain view filled with the ink of the brand (#161517).
     unsafe fn make_ink() -> *mut AnyObject {

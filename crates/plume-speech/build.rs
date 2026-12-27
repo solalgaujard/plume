@@ -11,6 +11,8 @@ fn main() {
     let apple = target.contains("apple");
     let windows = target.contains("windows");
     let x86 = target.starts_with("x86_64");
+    // The graphics card of an Intel Mac is slower than its processor (`docs/benchmarks.md`).
+    let metal = apple && !x86;
 
     let mut whisper = cmake::Config::new(source);
     whisper.profile("Release");
@@ -19,8 +21,8 @@ fn main() {
         ("WHISPER_BUILD_EXAMPLES", false),
         ("WHISPER_BUILD_TESTS", false),
         ("GGML_OPENMP", false),
-        ("GGML_METAL", apple),
-        ("GGML_METAL_EMBED_LIBRARY", apple),
+        ("GGML_METAL", metal),
+        ("GGML_METAL_EMBED_LIBRARY", metal),
         // Any x86 processor since 2013, whatever the one that builds. Without these, plain C: tens of times slower.
         ("GGML_NATIVE", false),
         ("GGML_AVX", x86),
@@ -52,14 +54,18 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", built.join("lib").display());
     let mut libraries = vec!["parakeet", "whisper", "ggml", "ggml-cpu"];
     if apple {
-        libraries.extend(["ggml-metal", "ggml-blas"]);
+        libraries.push("ggml-blas");
+    }
+    if metal {
+        libraries.push("ggml-metal");
     }
     libraries.push("ggml-base");
     for library in libraries {
         println!("cargo:rustc-link-lib=static={library}");
     }
     if apple {
-        for framework in ["Accelerate", "Foundation", "Metal", "MetalKit"] {
+        let frameworks = ["Accelerate", "Foundation", "Metal", "MetalKit"];
+        for framework in &frameworks[..if metal { 4 } else { 2 }] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
         println!("cargo:rustc-link-lib=c++");

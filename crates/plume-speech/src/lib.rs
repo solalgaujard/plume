@@ -166,10 +166,10 @@ fn words(pieces: &[(String, f32)]) -> Vec<Word> {
     words
 }
 
-/// The graphics card needs few threads beside it. The processor alone uses its fast cores, eight at most: threads
-/// wait for one another, and one on a slow or busy core holds all the others.
+/// The graphics card of an Apple chip needs few threads beside it. The processor alone uses its fast cores, eight at most:
+/// threads wait for one another, and one on a slow or busy core holds all the others.
 fn threads(gpu: bool) -> usize {
-    if gpu && cfg!(target_os = "macos") {
+    if gpu && cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return 4;
     }
     let logical = std::thread::available_parallelism().map_or(4, usize::from);

@@ -27,6 +27,8 @@ listening: 1,611 words, some 75 wrong for Whisper and 30 for Parakeet.
 | Loading the model | 0.26 to 0.9 s, while the person speaks |
 | 5 s of speech | 0.06 to 0.11 s |
 | 5.4 s of speech, processor alone, 4 threads | about 0.5 s |
+| 11 s of speech, Intel Mac: 4 virtual cores of a Core i7 of 2018, processor alone | 2 to 3 s |
+| The same, with its graphics card, a virtual one | 13 to 16 s, and 9 to 45 s to load the model |
 | Half an hour of recorded speech, given as a file | 23 s |
 | 12 s of speech, Windows, 2 cores of a cloud machine, no graphics card | 2.3 s until the text is written |
 | From the release of the key to the text, in the app, on a busy machine | 0.20 to 0.25 s |

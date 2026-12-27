@@ -59,7 +59,8 @@ jobs:
           heard=$(cargo run --release -p plume-engine --bin plume-cli -- dictate ci-models "$SPEECH" --json)
           echo "$heard"
           grep -qi "$WORDS" <<< "$heard"
-          jq -e '.wait < .audio / 2' <<< "$heard"
+          # The Macs of GitHub have a pretend graphics card, as slow as the voice: only the words count there.
+          [ "$RUNNER_OS" = macOS ] || jq -e '.wait < .audio / 2' <<< "$heard"
 
       - name: Installer
         run: npx tauri build

@@ -4,7 +4,7 @@ members = ["crates/plume-core", "crates/plume-speech", "crates/plume-engine", "c
 exclude = ["crates/plume-speech/whisper.cpp"]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/solalgaujard/plume"

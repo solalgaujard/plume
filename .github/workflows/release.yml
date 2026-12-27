@@ -14,7 +14,8 @@ jobs:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
+      # One after the other: each adds its line to latest.json, on the same draft.
+      max-parallel: 1
       matrix:
         include:
           - { os: macos-latest, target: aarch64-apple-darwin }
@@ -35,6 +36,9 @@ jobs:
           key: ${{ matrix.target }}
       - run: npm ci && npm --prefix ui ci
         shell: bash
+      - name: The tag is the version
+        shell: bash
+        run: '[ "$GITHUB_REF_NAME" = "v$(sed -n "s/^version = \"\(.*\)\"/\1/p" Cargo.toml | head -1)" ]'
 
       # The same certificate for every version: a Mac keeps the permissions given to Plume from one to the next.
       - name: The certificate of Plume
@@ -50,7 +54,9 @@ jobs:
           security import "$RUNNER_TEMP/plume.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          echo "APPLE_SIGNING_IDENTITY=$(security find-identity -p codesigning "$keychain" | awk '/1\)/ {print $2; exit}')" >> "$GITHUB_ENV"
+          identity=$(security find-identity -p codesigning "$keychain" | awk '/1\)/ {print $2; exit}')
+          grep -qi "certificate=$identity" install.sh # the one install.sh accepts
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -63,3 +69,11 @@ jobs:
           releaseDraft: true
           updaterJsonPreferNsis: true
           args: --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+
+      # The installed apps refuse an update signed by another key, and the build only warns about it.
+      - name: The updates are signed by the key the app knows
+        shell: bash
+        run: |
+          key() { base64 --decode | sed -n 2p | base64 --decode | head -c 10 | tail -c 8 | xxd -p; }
+          known=$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | key)
+          for signature in $(find target -name "*.sig"); do [ "$(key < "$signature")" = "$known" ] || exit 1; done

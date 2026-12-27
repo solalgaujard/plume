@@ -177,12 +177,25 @@ mod mac {
         });
     }
 
+    /// Over an app in full screen, macOS only shows the panels of the others, never their windows. A panel adds nothing to
+    /// a window in memory: one can become the other.
+    unsafe fn make_panel(window: *mut AnyObject) {
+        const NONACTIVATING_PANEL: usize = 1 << 7;
+        AnyObject::set_class(&*window, class!(NSPanel));
+        let mask: usize = msg_send![window, styleMask];
+        let _: () = msg_send![window, setStyleMask: mask | NONACTIVATING_PANEL];
+        let _: () = msg_send![window, setFloatingPanel: true];
+        let _: () = msg_send![window, setHidesOnDeactivate: false];
+        let _: () = msg_send![window, setBecomesKeyOnlyIfNeeded: true];
+    }
+
     /// The pill floats above everything, on every space, and is always dark whatever the theme.
     pub fn prepare_pill(window: &WebviewWindow) {
         let handle = window.clone();
         let _ = window.run_on_main_thread(move || unsafe {
             let Ok(ns_window) = handle.ns_window() else { return };
             let ns_window = ns_window as *mut AnyObject;
+            make_panel(ns_window);
             let _: () = msg_send![ns_window, setLevel: STATUS_LEVEL];
             let _: () = msg_send![ns_window, setCollectionBehavior: PILL_BEHAVIOR];
             let _: () = msg_send![ns_window, setHasShadow: false];

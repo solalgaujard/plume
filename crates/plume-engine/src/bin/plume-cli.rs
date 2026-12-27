@@ -138,7 +138,7 @@ fn dictate(folder: &str, files: &[&String], language: String, vocabulary: Vec<St
             println!("{}", result.text);
         }
     }
-    transcriber.unload();
+    transcriber.close();
     eprintln!("{} files, {audio:.1}s of audio transcribed in {waited:.2}s", files.len());
     if failed { Err("a dictation failed".into()) } else { Ok(()) }
 }

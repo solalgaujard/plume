@@ -101,7 +101,7 @@ mod probe {
         let notepad = open_notepad(&mut checks);
 
         const TEXT: &str = "Plume écrit ici, avec des accents : à é ç.";
-        insert_text(TEXT, true, || {});
+        insert_text(TEXT, true, |_| {});
         sleep(millis(1500));
         let field = focused_text().unwrap_or_default();
         checks.say("a text is written and read back", field.contains(TEXT), &field);
@@ -112,8 +112,8 @@ mod probe {
         checks.say("nothing is selected", selected_text().unwrap_or_default().is_empty(), selected_text());
 
         // Two texts in a row: neither takes the place of the other.
-        insert_text(" Un.", true, || {});
-        insert_text(" Deux.", true, || {});
+        insert_text(" Un.", true, |_| {});
+        insert_text(" Deux.", true, |_| {});
         sleep(millis(1500));
         let field = focused_text().unwrap_or_default();
         checks.say("two texts in a row", field.contains("ç. Un. Deux."), &field);

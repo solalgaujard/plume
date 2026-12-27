@@ -119,9 +119,14 @@ impl Transcriber {
         }
     }
 
-    /// Frees the model now: whisper.cpp wants it done before the program ends.
-    pub fn unload(&self) {
+    fn unload(&self) {
         *lock(&self.loaded) = None;
+    }
+
+    /// Frees the model for good: whisper.cpp wants it done before the program ends.
+    pub fn close(&self) {
+        *lock(&self.files) = None;
+        self.unload();
     }
 
     fn model<'a>(&self, loaded: &'a mut Loaded, gpu: bool) -> Result<&'a mut Box<dyn Model>, Failure> {
@@ -288,6 +293,15 @@ mod tests {
         transcriber.use_model(ModelFiles { model: "b.bin".into(), detector: None });
         hear(&transcriber).unwrap();
         assert_eq!(loads.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_closed_transcriber_loads_nothing_more() {
+        let (transcriber, loads) = failing(0);
+        hear(&transcriber).unwrap();
+        transcriber.close();
+        assert!(hear(&transcriber).is_err());
+        assert_eq!(loads.lock().unwrap().len(), 1);
     }
 
     #[test]

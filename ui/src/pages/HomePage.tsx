@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import type { KeyToken, Page } from '../backend/contract';
-import { call, useApp } from '../app/store';
+import { call, updateSettings, useApp } from '../app/store';
 import { hotkeyOption, hotkeyShort, isReady, transcriptionText } from '../app/derived';
 import { KeyCap, deviceName } from '../components/Bits';
 import { LinkButton } from '../components/Button';
@@ -102,6 +102,10 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
           )}
           <StepRow done={status.transcription.state === 'ready'} title={t('home.step.model')}
             detail={status.transcription.state === 'ready' ? t('home.step.modelReady', { device }) : transcriptionText(status, i18n)} />
+          {system.claudeCode && (
+            <StepRow done={settings.engine !== 'off'} optional title={t('home.step.ai')} detail={t('home.step.aiDetail')} button={t('home.step.aiButton')}
+              onAction={() => updateSettings({ engine: 'claudeCode', polishEngine: 'claudeCode', autoReview: true })} />
+          )}
           <StepRow done={stats.lifetime.dictations > 0} title={t('home.step.first')} detail={t('home.step.firstDetail', { key })} />
         </RuledSection>
       ) : figures()}

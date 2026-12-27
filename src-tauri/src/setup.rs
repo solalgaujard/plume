@@ -35,6 +35,10 @@ const RETRIES: [u64; 4] = [20, 60, 120, 300];
 /// Makes the model of the spoken language the one in use, downloading it if needed. Runs on its own thread; called
 /// again when the language changes, the newer call takes over.
 pub fn prepare(plume: &Arc<Plume>) {
+    if !plume_engine::is_supported() {
+        let message = plume.lang().pick("Le processeur de cet ordinateur est trop ancien pour Plume (il lui faut AVX2).", "The processor of this computer is too old for Plume (it needs AVX2).");
+        return set(plume, Readiness::Failed { message: message.into() });
+    }
     let run = plume.preparations.fetch_add(1, Ordering::SeqCst) + 1;
     let plume = plume.clone();
     std::thread::spawn(move || {

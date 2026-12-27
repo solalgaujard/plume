@@ -5,6 +5,7 @@
   "license": "MIT",
   "scripts": {
     "setup": "npm --prefix ui install",
+    "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "test": "cargo test --workspace --release && npm --prefix ui test"

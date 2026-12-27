@@ -81,6 +81,14 @@ fn decode(value: u8) -> Hotkey {
 
 extern "C" {
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventSourceFlagsState(source: i32) -> u64;
+    fn CGEventSourceKeyState(source: i32, code: u16) -> bool;
+}
+
+fn is_held(hotkey: Hotkey) -> bool {
+    const THIS_SESSION: i32 = 0;
+    let (code, mask, _) = spec(hotkey);
+    unsafe { CGEventSourceFlagsState(THIS_SESSION) & mask != 0 || CGEventSourceKeyState(THIS_SESSION, code as u16) }
 }
 
 struct LoopHandle(CFRunLoop);
@@ -121,11 +129,16 @@ impl InputListener {
                     ],
                     move |_proxy, kind, event| {
                         if matches!(kind, CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput) {
-                            // macOS switches a tap off when a callback was slow, or on secure input: switch it back on.
-                            log::warn!("keyboard listener disabled by macOS, re-enabled");
-                            let p = port_for_tap.load(Ordering::Relaxed);
-                            if !p.is_null() {
-                                unsafe { CGEventTapEnable(p, true) };
+                            // An answer was slow, a password is being typed, or the permission was taken back: then
+                            // insisting would hold the keyboard of the whole system.
+                            log::warn!("macOS stopped the keyboard listener");
+                            let port = port_for_tap.load(Ordering::Relaxed);
+                            if !port.is_null() && unsafe { AXIsProcessTrusted() } {
+                                unsafe { CGEventTapEnable(port, true) };
+                            }
+                            // The key may have come up meanwhile.
+                            if !is_held(decode(shared.load(Ordering::Relaxed))) {
+                                (handler.borrow_mut())(InputEvent::Hotkey { down: false, command: false });
                             }
                             return CallbackResult::Keep;
                         }
@@ -527,7 +540,7 @@ fn press_with_command(key: &AtomicU16) {
     }
 }
 
-pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: Box<dyn FnOnce() + Send>) {
+pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: Box<dyn FnOnce(bool) + Send>) {
     const TAKEN_WITHIN: Duration = Duration::from_millis(2500);
     // Some apps read the clipboard twice.
     const GIVEN_BACK_AFTER: Duration = Duration::from_millis(900);
@@ -559,7 +572,7 @@ pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: Box<dyn FnOnce()
         });
         drop(offer);
         if untouched && !was_taken {
-            not_taken();
+            not_taken(true);
         }
     });
     let _ = when_pressed.recv();
@@ -577,7 +590,10 @@ pub fn copy_to_clipboard(text: &str) {
 pub fn selected_text_by_copy() -> Option<String> {
     let (before, count) = clipboard(|pasteboard| (snapshot(pasteboard), pasteboard.changeCount()));
     press_with_command(&KEY_C);
-    std::thread::sleep(Duration::from_millis(200));
+    let asked = Instant::now();
+    while clipboard(|pasteboard| pasteboard.changeCount()) == count && asked.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     clipboard(|pasteboard| {
         if pasteboard.changeCount() == count {
             return None;

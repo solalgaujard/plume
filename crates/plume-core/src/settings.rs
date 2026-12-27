@@ -168,8 +168,9 @@ impl Default for Settings {
             appearance: Appearance::System,
             language: AUTO.into(),
             interface_language: InterfaceLanguage::System,
-            engine: Engine::ClaudeCode,
-            polish_engine: Engine::ClaudeCode,
+            // No text leaves the machine unless the person asks for it.
+            engine: Engine::Off,
+            polish_engine: Engine::Off,
             // Code and prompts: what is said is what is wanted, at once.
             ai_for_style: BTreeMap::from([(Style::Code, false), (Style::Chat, true), (Style::Email, true), (Style::Neutral, true)]),
             polish_for_style: BTreeMap::from([(Style::Email, true)]),
@@ -186,7 +187,7 @@ impl Default for Settings {
             keep_clipboard: true,
             spoken_commands: true,
             auto_learn: true,
-            auto_review: true,
+            auto_review: false,
             live_words: true,
             idle_pill: true,
             auto_update: true,
@@ -322,7 +323,7 @@ mod tests {
     fn a_key_that_makes_no_sense_takes_its_default_and_the_others_stay() {
         let (settings, whole) = decode(r#"{"engine":"apple","appearance":"dark","sounds":false,"vocabulary":["Zorglub"],"unknown":42}"#);
         assert!(!whole);
-        assert_eq!((settings.engine, settings.appearance, settings.sounds), (Engine::ClaudeCode, Appearance::Dark, false));
+        assert_eq!((settings.engine, settings.appearance, settings.sounds), (Engine::Off, Appearance::Dark, false));
         assert_eq!(settings.vocabulary, ["Zorglub"]);
         assert!(Settings::decode(b"[1]").is_none());
     }
@@ -339,11 +340,12 @@ mod tests {
 
     #[test]
     fn the_ai_leaves_code_alone_and_polishes_emails() {
-        let settings = Settings::default();
+        let settings = Settings { engine: Engine::ClaudeCode, polish_engine: Engine::ClaudeCode, ..Settings::default() };
         assert!(!settings.ai_enabled(Style::Code) && settings.ai_enabled(Style::Chat));
         assert!(settings.polish(Style::Email) && !settings.polish(Style::Chat));
         let off = Settings { engine: Engine::Off, ..settings };
         assert!(!off.ai_enabled(Style::Chat) && off.ai_enabled(Style::Email));
+        assert!([Style::Code, Style::Chat, Style::Email, Style::Neutral].iter().all(|style| !Settings::default().ai_enabled(*style)));
     }
 
     #[test]

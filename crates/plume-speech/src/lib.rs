@@ -75,10 +75,21 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// Whether whisper.cpp, as `build.rs` builds it, runs on this processor. Otherwise the system would end the program.
+pub fn is_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") && is_x86_feature_detected!("f16c") && is_x86_feature_detected!("bmi2");
+    #[cfg(not(target_arch = "x86_64"))]
+    true
+}
+
 impl Speech {
     /// `detector`: the voice detector that goes with a Whisper model; `None` for a Parakeet model.
     /// `gpu`: compute on the graphics card when there is one.
     pub fn load(model: &Path, detector: Option<&Path>, gpu: bool) -> Result<Speech, Failure> {
+        if !is_supported() {
+            return Err(Failure("this processor does not have the AVX2 instructions".into()));
+        }
         route_logs();
         let path = |p: &Path| CString::new(p.to_string_lossy().as_bytes()).map_err(|e| Failure(e.to_string()));
         let (model_path, detector) = (path(model)?, detector.map(path).transpose()?);

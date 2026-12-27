@@ -35,9 +35,14 @@ pub fn remove_fillers(text: &str) -> String {
     }
 }
 
+/// A trigger without a letter or a digit would be found everywhere.
+fn says_something(text: &str) -> bool {
+    text.contains(char::is_alphanumeric)
+}
+
 /// Writes the words of the dictionary's corrections.
 pub fn apply_fixes(text: &str, fixes: &[WordFix]) -> String {
-    let fixes = fixes.iter().filter(|fix| !fix.from.trim().is_empty());
+    let fixes = fixes.iter().filter(|fix| says_something(&fix.from));
     fixes.fold(text.to_string(), |text, fix| re::replace(&re::words(fix.from.trim(), r"[\s-]+", re::literal), &text, &fix.to))
 }
 
@@ -61,11 +66,17 @@ pub fn apply_spoken_commands(text: &str) -> String {
 pub fn mask_snippets(text: &str, snippets: &[Snippet]) -> (String, BTreeMap<String, String>) {
     let mut text = text.to_string();
     let mut behind = BTreeMap::new();
-    for snippet in snippets.iter().filter(|s| !s.trigger.trim().is_empty()) {
+    for snippet in snippets.iter().filter(|snippet| says_something(&snippet.trigger)) {
         let trigger = re::words(&snippet.trigger.to_lowercase(), r"[\s,.;:'’-]+", with_any_accent);
-        while let Ok(Some(found)) = trigger.find(&text) {
+        let mut from = 0;
+        while let Ok(Some(found)) = trigger.find_from_pos(&text, from) {
+            from = found.end();
+            if text[..found.start()].ends_with('⟦') {
+                continue; // the number of another marker
+            }
             let end = found.end() + usize::from(text[found.end()..].starts_with(['.', '!']));
             let marker = format!("⟦{}⟧", behind.len() + 1);
+            from = found.start() + marker.len();
             text.replace_range(found.start()..end, &marker);
             behind.insert(marker, snippet.text.clone());
         }
@@ -256,6 +267,15 @@ pub fn words(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn odd_triggers_do_no_harm() {
+        let snippet = |trigger: &str, text: &str| Snippet { id: Uuid::new_v4(), trigger: trigger.into(), text: text.into() };
+        let snippets = [snippet("-", "tiret"), snippet("adresse", "12 rue"), snippet("1", "UN")];
+        let (masked, behind) = mask_snippets("mon adresse, le 1 mai", &snippets);
+        assert_eq!(unmask_snippets(&masked, &behind), "mon 12 rue, le UN mai");
+        assert_eq!(apply_fixes("bonjour, il y a", &[WordFix::new("-", "non")]), "bonjour, il y a");
+    }
 
     #[test]
     fn chunks_are_joined_as_a_text_or_as_paragraphs() {

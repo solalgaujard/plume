@@ -28,7 +28,9 @@ pub fn tick(plume: &Arc<Plume>) {
 fn look(plume: &Arc<Plume>) -> Result<()> {
     // On Windows, the installer ends Plume itself.
     let closing = plume.clone();
-    let updater = plume.app.updater_builder().on_before_exit(move || crate::close(&closing)).build()?;
+    let builder = plume.app.updater_builder().on_before_exit(move || crate::close(&closing));
+    // They go to Plume, which it starts again: its window must not take the keyboard.
+    let updater = builder.installer_args([crate::HIDDEN_FLAG]).build()?;
     let found = block_on(updater.check())?;
     let version = |update: &Option<Update>| update.as_ref().map(|update| update.version.clone());
     let mut update = lock(&plume.update);
@@ -52,7 +54,15 @@ pub fn install(plume: &Arc<Plume>) {
     let Some(update) = lock(&plume.update).clone() else { return };
     log::info!("installing Plume {}", update.version);
     let window_is_open = window_is_open(plume);
-    if let Err(error) = block_on(update.download_and_install(|_, _| {}, || {})) {
+    let installed = block_on(update.download(|_, _| {}, || {})).and_then(|package| {
+        // A dictation may have started during the download.
+        while !plume.is_quiet(0) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        update.install(package)
+    });
+    if let Err(error) = installed {
+        *lock(&plume.update) = None; // tried again tomorrow
         log::error!("the new version was not installed: {error}");
         let text = plume.lang().pick("La nouvelle version n'a pas pu s'installer", "The new version could not be installed");
         return plume.pill.flash(plume, text, true, 4.0);

@@ -38,7 +38,10 @@ impl Recordings {
 
     /// Starts writing a dictation. `None` when the disk refuses: the dictation goes on without a copy.
     pub fn writer(&self) -> Option<Writer> {
-        let path = self.dir.join(Local::now().format(STAMP).to_string()).with_extension(OPEN);
+        let date = Local::now().format(STAMP).to_string();
+        // Two dictations can start within a second.
+        let names = std::iter::once(date.clone()).chain((2..).map(|n| format!("{date}_{n}")));
+        let path = names.map(|name| self.dir.join(name).with_extension(OPEN)).find(|path: &PathBuf| !path.exists() && !path.with_extension("wav").exists())?;
         match fs::create_dir_all(&self.dir).and_then(|()| File::create(&path)) {
             Ok(file) => Some(Writer { recordings: self.clone(), path, file }),
             Err(error) => {
@@ -149,6 +152,14 @@ mod tests {
         assert_eq!((list.len(), list[0].seconds, &list[0].path), (1, 1.5, &path));
         assert!((Local::now() - list[0].date).num_seconds().abs() < 5);
         assert!(path.to_str().unwrap().ends_with("_annulee.wav"));
+    }
+
+    #[test]
+    fn two_dictations_of_the_same_second_have_their_own_files() {
+        let recordings = recordings();
+        let (first, second) = (write(&recordings, &[0.1; 1600]), write(&recordings, &[0.1; 3200]));
+        assert_ne!(first.finish("").unwrap(), second.finish("").unwrap());
+        assert_eq!(recordings.list().len(), 2);
     }
 
     #[test]

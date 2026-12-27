@@ -18,6 +18,8 @@ pub enum LlmError {
     Api(String),
     #[error("the model refused the request")]
     Refusal,
+    #[error("the answer of the model is too long")]
+    Cut,
 }
 
 pub trait Llm: Send + Sync {
@@ -210,6 +212,9 @@ impl ClaudeApiLlm {
         if reply["stop_reason"] == "refusal" {
             return Err(LlmError::Refusal);
         }
+        if reply["stop_reason"] == "max_tokens" {
+            return Err(LlmError::Cut);
+        }
         let text: String = reply["content"]
             .as_array()
             .map(|blocks| blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect())
@@ -247,7 +252,7 @@ impl Llm for ClaudeApiLlm {
             "messages": [{ "role": "user", "content": user }],
         });
         let headers = [("x-api-key", self.key.as_str()), ("anthropic-version", "2023-06-01")];
-        let (status, reply) = post_json("https://api.anthropic.com/v1/messages", &headers, &body, Duration::from_secs(25))
+        let (status, reply) = post_json("https://api.anthropic.com/v1/messages", &headers, &body, Duration::from_secs(60))
             .map_err(|error| LlmError::Api(format!("Claude: {error}")))?;
         Self::read_reply(status, &reply)
     }
@@ -262,6 +267,9 @@ pub struct LocalLlm {
 
 impl LocalLlm {
     fn read_reply(status: u16, reply: &Value) -> Result<String, LlmError> {
+        if reply["choices"][0]["finish_reason"] == "length" {
+            return Err(LlmError::Cut);
+        }
         let content = reply["choices"][0]["message"]["content"].as_str();
         match (status, content) {
             (200, Some(content)) => Ok(strip_thinking(content)),
@@ -297,7 +305,7 @@ impl Llm for LocalLlm {
             "max_tokens": max_tokens,
             "stream": false,
         });
-        let (status, reply) = post_json(&self.url, &[], &body, Duration::from_secs(30))
+        let (status, reply) = post_json(&self.url, &[], &body, Duration::from_secs(60))
             .map_err(|_| LlmError::Unavailable("local model: no answer".into()))?;
         Self::read_reply(status, &reply)
     }
@@ -324,6 +332,8 @@ mod tests {
         let error = json!({ "error": { "message": "invalid x-api-key" } });
         assert_eq!(ClaudeApiLlm::read_reply(401, &error), Err(LlmError::Api("Claude: invalid x-api-key".into())));
         assert_eq!(ClaudeApiLlm::read_reply(200, &json!({ "stop_reason": "refusal", "content": [] })), Err(LlmError::Refusal));
+        assert_eq!(ClaudeApiLlm::read_reply(200, &json!({ "stop_reason": "max_tokens", "content": [] })), Err(LlmError::Cut));
+        assert_eq!(LocalLlm::read_reply(200, &json!({ "choices": [{ "finish_reason": "length" }] })), Err(LlmError::Cut));
         assert_eq!(ClaudeApiLlm::read_reply(500, &Value::Null), Err(LlmError::Api("Claude: HTTP error".into())));
     }
 

@@ -15,7 +15,7 @@ impl InputListener {
 pub fn front_app() -> FrontApp {
     FrontApp::default()
 }
-pub fn insert_text(_text: &str, _keep_clipboard: bool, _not_taken: Box<dyn FnOnce() + Send>) {}
+pub fn insert_text(_text: &str, _keep_clipboard: bool, _not_taken: Box<dyn FnOnce(bool) + Send>) {}
 pub fn read_keyboard_layout() {}
 pub fn copy_to_clipboard(_text: &str) {}
 pub fn focused_text() -> Option<String> {

@@ -120,7 +120,10 @@ pub fn command(source: &dyn LlmSource, instruction: &str, selection: Option<&str
             )
         })?;
     let (system, user) = cleaner::command_prompts(instruction, selection, Lang::of_text(instruction));
-    Ok(cleaner::extract(&llm.complete(&system, &user, 2048)?))
+    // A translation can be longer than its text.
+    let max_tokens = (2048 + selection.map_or(0, |text| text.split_whitespace().count() * 4)).min(32_000);
+    let text = cleaner::extract(&llm.complete(&system, &user, max_tokens)?);
+    if text.is_empty() { Err(LlmError::Api("the model gave no text".into())) } else { Ok(text) }
 }
 
 #[cfg(test)]
@@ -168,13 +171,17 @@ mod tests {
     use super::fakes::*;
     use super::*;
 
+    fn with_ai() -> Settings {
+        Settings { engine: Engine::ClaudeCode, polish_engine: Engine::ClaudeCode, ..Settings::default() }
+    }
+
     fn request<'a>(text: &'a str, settings: &'a Settings, style: Style) -> CleanRequest<'a> {
         CleanRequest { text, settings, style, context: "", previous: "", placeholders: &[], spoken: Lang::Fr, interface: Lang::Fr }
     }
 
     #[test]
     fn an_accepted_reply_is_applied() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![Ok("<texte>Salut Marc, tu peux m'envoyer le devis lundi ?</texte>")]);
         let outcome = clean(&ScriptedSource(script.clone()), &request("euh salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Applied("Salut Marc, tu peux m'envoyer le devis lundi ?".into()));
@@ -184,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_reply_that_answers_the_dictation_is_refused_then_retried() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![
             Ok("<texte>Bien sûr ! Voici une fonction qui calcule la TVA :\n```python\ndef tva(x): return x * 0.2\n```</texte>"),
             Ok("<texte>Écris une fonction qui calcule la TVA sur chaque commande.</texte>"),
@@ -196,7 +203,7 @@ mod tests {
 
     #[test]
     fn two_refusals_keep_the_reason() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![Ok("<texte></texte>"), Ok("<texte></texte>")]);
         let outcome = clean(&ScriptedSource(script), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Rejected("réponse vide".into()));
@@ -205,7 +212,7 @@ mod tests {
 
     #[test]
     fn a_failed_call_is_not_retried() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![Err(LlmError::Api("Claude Code: no answer".into())), Ok("<texte>jamais lu</texte>")]);
         let outcome = clean(&ScriptedSource(script.clone()), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
         assert_eq!(outcome, CleanOutcome::Failed("Claude Code: no answer".into()));
@@ -222,7 +229,7 @@ mod tests {
 
     #[test]
     fn the_prompt_follows_the_spoken_language() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![Ok("<texte>Hi Marc, can you send me the quote on Monday?</texte>")]);
         let mut r = request("um hi Marc can you send me the quote on Monday", &settings, Style::Chat);
         r.spoken = Lang::En;
@@ -233,10 +240,12 @@ mod tests {
 
     #[test]
     fn command_mode_uses_the_selection() {
-        let settings = Settings::default();
+        let settings = with_ai();
         let script = ScriptedLlm::new(vec![Ok("<texte>Hello</texte>")]);
         let out = command(&ScriptedSource(script.clone()), "traduis en anglais", Some("Bonjour"), &settings, Lang::Fr);
         assert_eq!(out, Ok("Hello".into()));
+        let empty = ScriptedLlm::new(vec![Ok("<texte></texte>")]);
+        assert!(command(&ScriptedSource(empty), "traduis en anglais", Some("Bonjour"), &settings, Lang::Fr).is_err(), "the selection is not erased");
         assert!(script.calls.lock().unwrap()[0].1.contains("Bonjour"));
     }
 }

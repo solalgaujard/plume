@@ -95,9 +95,10 @@ pub fn front_app() -> FrontApp {
 
 /// Writes `text` where the cursor is, through the clipboard. Returns once the paste shortcut has been pressed.
 ///
-/// `keep_clipboard`: the previous content comes back once the text has been taken. On a Mac, `not_taken` runs when no
-/// app took it, for want of a field to write in: the text then stays in the clipboard. Windows does not say.
-pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: impl FnOnce() + Send + 'static) {
+/// `keep_clipboard`: the previous content comes back once the text has been taken. `not_taken` runs when the text was not
+/// written, with whether it is in the clipboard: on a Mac, no app took it, for want of a field to write in (Windows does
+/// not say); on Windows, another app held the clipboard.
+pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: impl FnOnce(bool) + Send + 'static) {
     imp::insert_text(text, keep_clipboard, Box::new(not_taken));
 }
 

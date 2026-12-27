@@ -1,7 +1,7 @@
 //! What the parts of the app share, and what the interface sees of it (`ui/src/backend/contract.ts`).
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -69,6 +69,8 @@ pub struct Plume {
     /// To the thread that conducts the dictations.
     pub control: Sender<Msg>,
     pub activity: Mutex<Activity>,
+    /// Files being transcribed.
+    pub reading: AtomicUsize,
     /// What the dictation key means, press after press; and the listener that reads it.
     pub keys: Mutex<HotkeyMachine>,
     pub listener: Mutex<Option<InputListener>>,
@@ -107,6 +109,7 @@ impl Plume {
             claude_code: Arc::new(ClaudeCodeLlm::for_dictation(paths.neutral())),
             control,
             activity: Mutex::default(),
+            reading: AtomicUsize::default(),
             keys: Mutex::default(),
             listener: Mutex::default(),
             update: Mutex::default(),
@@ -177,10 +180,11 @@ impl Plume {
         self.emit("review_changed", self.review());
     }
 
-    /// Nobody dictates, nor did in the last minutes.
+    /// Nothing is being dictated or transcribed, nor was in the last minutes.
     pub fn is_quiet(&self, minutes: i64) -> bool {
         let last = lock(&self.history).entries().first().map(|entry| entry.date);
-        *lock(&self.activity) == Activity::Idle && last.is_none_or(|last| (Utc::now() - last).num_minutes() >= minutes)
+        let idle = *lock(&self.activity) == Activity::Idle && self.reading.load(Ordering::Relaxed) == 0;
+        idle && last.is_none_or(|last| (Utc::now() - last).num_minutes() >= minutes)
     }
 
     // What the interface sees

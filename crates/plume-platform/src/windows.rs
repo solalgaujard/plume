@@ -39,7 +39,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowTextW,
     GetWindowThreadProcessId, KillTimer, PostThreadMessageW, SetTimer, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, WM_TIMER,
+    SendMessageTimeoutW, UnhookWindowsHookEx, HHOOK, SMTO_NORMAL, WM_NULL, WM_TIMER,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
@@ -72,6 +72,24 @@ struct Keys {
     alt: bool,
     /// The dictation key (or combination) is currently held.
     hotkey_down: bool,
+}
+
+impl Keys {
+    /// A key released on the locked screen (Win+L) or in a window of the administrator was not seen coming up. `current`:
+    /// the key of the event, whose new state the system does not say yet.
+    fn forget_released(&mut self, current: VIRTUAL_KEY) {
+        let modifiers = [
+            (&mut self.left_ctrl, VK_LCONTROL),
+            (&mut self.right_ctrl, VK_RCONTROL),
+            (&mut self.left_win, VK_LWIN),
+            (&mut self.right_win, VK_RWIN),
+            (&mut self.shift, VK_SHIFT),
+            (&mut self.alt, VK_MENU),
+        ];
+        for (held, key) in modifiers {
+            *held &= key == current || is_down(key);
+        }
+    }
 }
 
 struct Hooked {
@@ -272,6 +290,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
             if let Ok(mut guard) = HOOKED.try_lock() {
                 if let Some(hooked) = guard.as_mut() {
                     let hotkey = current_hotkey();
+                    hooked.keys.forget_released(VIRTUAL_KEY(info.vkCode as u16));
                     let (events, may_swallow) = on_key(&mut hooked.keys, hotkey, info.vkCode as u16, down);
                     for event in events {
                         if matches!(event, InputEvent::Hotkey { down: true, .. }) && hotkey == Hotkey::CtrlWin {
@@ -359,7 +378,7 @@ fn wait_for_modifiers_released() {
 
 /// The clipboard is shared and may be held by another app for a moment: a few tries.
 fn with_clipboard<R>(work: impl FnOnce() -> R) -> Option<R> {
-    for _ in 0..10 {
+    for _ in 0..100 {
         if unsafe { OpenClipboard(None) }.is_ok() {
             let result = work();
             unsafe {
@@ -450,12 +469,19 @@ fn write_clipboard_text(text: &str, passing: bool) -> bool {
     write_formats(&content)
 }
 
+/// Sends a message to a window, and waits for its answer for a while.
+fn send_message(window: HWND, message: u32, at_most: Duration) -> Option<usize> {
+    let mut answer = 0;
+    let answered = unsafe { SendMessageTimeoutW(window, message, WPARAM(0), LPARAM(0), SMTO_NORMAL, at_most.as_millis() as u32, Some(&mut answer)) };
+    (answered.0 != 0).then_some(answer)
+}
+
 /// Presses Ctrl and a key, in the name of the person.
 fn press_with_control(key: u16) {
     send_keys(&[(VK_CONTROL.0, true), (key, true), (key, false), (VK_CONTROL.0, false)]);
 }
 
-pub fn insert_text(text: &str, keep_clipboard: bool, _not_taken: Box<dyn FnOnce() + Send>) {
+pub fn insert_text(text: &str, keep_clipboard: bool, not_taken: Box<dyn FnOnce(bool) + Send>) {
     const GIVEN_BACK_AFTER: Duration = Duration::from_millis(900);
     // A second text waits until the clipboard is back from the first.
     static INSERTING: Mutex<()> = Mutex::new(());
@@ -467,11 +493,13 @@ pub fn insert_text(text: &str, keep_clipboard: bool, _not_taken: Box<dyn FnOnce(
         let before = snapshot();
         if !write_clipboard_text(&text, true) {
             log::error!("the clipboard could not be written: nothing inserted");
-            return;
+            return not_taken(false);
         }
         let sequence = unsafe { GetClipboardSequenceNumber() };
         press_with_control(VK_V);
         let _ = pressed.send(());
+        // An app that does not answer yet must find the text when it does.
+        send_message(unsafe { GetForegroundWindow() }, WM_NULL, Duration::from_secs(5));
         std::thread::sleep(GIVEN_BACK_AFTER);
         // Unless something else was copied meanwhile.
         if keep_clipboard && unsafe { GetClipboardSequenceNumber() } == sequence {
@@ -493,7 +521,10 @@ pub fn selected_text_by_copy() -> Option<String> {
     let before = snapshot();
     let sequence = unsafe { GetClipboardSequenceNumber() };
     press_with_control(VK_C);
-    std::thread::sleep(Duration::from_millis(200));
+    let asked = Instant::now();
+    while unsafe { GetClipboardSequenceNumber() } == sequence && asked.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     if unsafe { GetClipboardSequenceNumber() } == sequence {
         return None;
     }
@@ -670,7 +701,7 @@ fn char_before(range: &IUIAutomationTextRange) -> Option<char> {
 /// Caret of a classic edit control (Notepad, many dialogs), which answers a window message when it has no
 /// text pattern: the character before it, read from the value of the field.
 fn char_before_in_edit_control(element: &IUIAutomationElement) -> Option<char> {
-    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, SendMessageW, GUITHREADINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
     const EM_GETSEL: u32 = 0x00B0;
     unsafe {
         let window = GetForegroundWindow();
@@ -681,7 +712,7 @@ fn char_before_in_edit_control(element: &IUIAutomationElement) -> Option<char> {
             return None;
         }
         // The answer packs the start of the selection in its low word (fields under 65 535 characters).
-        let answer = SendMessageW(info.hwndFocus, EM_GETSEL, None, None).0 as usize;
+        let answer = send_message(info.hwndFocus, EM_GETSEL, Duration::from_millis(250))?;
         let start = answer & 0xFFFF;
         if start == 0 || start == 0xFFFF {
             return None;

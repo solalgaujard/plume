@@ -148,7 +148,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 fn close(plume: &Plume) {
     lock(&plume.listener).take();
     plume_platform::restore_volume();
-    plume.transcriber.unload();
+    plume.transcriber.close();
     log::info!("{CLOSED}");
 }
 

@@ -10,6 +10,8 @@ pub mod session;
 pub mod sounds;
 pub mod transcriber;
 
+pub use plume_speech::is_supported;
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error("no microphone available")]

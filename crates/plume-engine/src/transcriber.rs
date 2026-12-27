@@ -20,7 +20,7 @@ const MARGIN: usize = SAMPLE_RATE / 4;
 pub trait Transcribe: Send + Sync {
     fn transcribe(&self, samples: &[f32], hints: Hints) -> Result<Vec<Word>, EngineError>;
 
-    /// The same, for the eyes only: `None` when the model is in use, or when this machine would take too long.
+    /// The same, to know what is being said: `None` when the model is in use, or when this machine would take too long.
     fn glimpse(&self, samples: &[f32], hints: Hints) -> Option<Vec<Word>>;
 }
 

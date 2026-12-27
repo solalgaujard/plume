@@ -228,14 +228,7 @@ impl Controller {
         let transcriber = self.plume.transcriber.clone();
         std::thread::spawn(move || transcriber.prepare());
         let settings = self.plume.settings();
-        if settings.live_words || settings.ai_enabled(dictation.session.ctx.style) {
-            let (plume, shown) = (self.plume.clone(), settings.live_words);
-            dictation.session.go_live(move |text| {
-                if shown {
-                    plume.pill.say(&plume, text);
-                }
-            });
-        }
+        dictation.session.watch_for_ai();
         if settings.sounds {
             sounds::play(Sound::Start);
         }

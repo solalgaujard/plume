@@ -220,34 +220,6 @@ html[data-glass='true'] .pill-ink {
   background: var(--ivory);
   flex-shrink: 0;
 }
-.pill-active.has-words .pill-wave {
-  width: 52px;
-  justify-content: flex-end;
-  overflow: hidden;
-}
-.pill-words {
-  display: flex;
-  justify-content: flex-end;
-  max-width: 290px;
-  overflow: hidden;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 16px;
-  color: rgb(244 238 230 / 0.95);
-}
-.pill-active:has(.pill-finish) .pill-words {
-  max-width: 205px;
-}
-.pill-words[data-full='true'] {
-  mask-image: linear-gradient(to right, transparent, #000 36px);
-}
-.pill-words-line {
-  position: relative;
-  display: flex;
-  gap: 0.28em;
-  white-space: nowrap;
-}
-
 /* A bar of the voice wave: two round ends and a body, moved by transform only (see Waveform.tsx). A new level
    arrives every tenth of a second and the bars take that long to reach it, at constant speed: they never stop
    between two levels, so the wave flows instead of ticking. */

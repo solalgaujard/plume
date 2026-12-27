@@ -336,8 +336,6 @@ export const fr = {
   'set.sounds': 'Sons de début et de fin',
   'set.duck': 'Baisser le son du {device}',
   'set.duckDetail': 'La musique ou la vidéo en cours ne couvre pas ta voix.',
-  'set.liveWords': 'Mots en direct',
-  'set.liveWordsDetail': 'La pastille montre ce que tu dis pendant que tu parles.',
   'set.idlePill': 'Pastille au repos',
   'set.idlePillDetail': "Un petit trait reste visible en bas de l'écran entre deux dictées.",
   'set.insertion': 'Texte inséré',

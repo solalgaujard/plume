@@ -72,7 +72,6 @@ export function SettingsPage() {
         <RuledSection title={t('set.during')}>
           <ToggleRow title={t('set.sounds')} checked={s.sounds} onChange={(sounds) => updateSettings({ sounds })} />
           <ToggleRow title={t('set.duck', { device })} detail={t('set.duckDetail')} checked={s.duckVolume} onChange={(duckVolume) => updateSettings({ duckVolume })} />
-          <ToggleRow title={t('set.liveWords')} detail={t('set.liveWordsDetail')} checked={s.liveWords} onChange={(liveWords) => updateSettings({ liveWords })} />
           <ToggleRow title={t('set.idlePill')} detail={t('set.idlePillDetail')} checked={s.idlePill} onChange={(idlePill) => updateSettings({ idlePill })} />
         </RuledSection>
 

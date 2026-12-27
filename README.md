@@ -5,7 +5,7 @@ fifth of a second later on a recent Mac. Everything runs on your computer. Free,
 
 *[Lisez-moi en français](README.fr.md)*
 
-![The pill of Plume, with the words as they are spoken](docs/images/live-words.png)
+![The home page of Plume](docs/images/home-light.png)
 
 ## Install
 
@@ -31,7 +31,6 @@ certificates are paid for: a Mac then opens it from System Settings > Privacy & 
 ## What it does
 
 - **Writes in any app.** Hold Fn on a Mac, Ctrl+Windows on a PC. Double-tap to keep your hands free.
-- **Shows the words while you speak**, so you know it hears you.
 - **Understands 25 European languages by itself**, French, English, German, Spanish and Italian among them, and never
   translates one into another. 75 other languages can be chosen in the settings.
 - **Spells your names.** A word it is unsure of, and that sounds like a name of your dictionary, is written as you write it.
@@ -42,8 +41,6 @@ certificates are paid for: a Mac then opens it from System Settings > Privacy & 
 - **Transcribes any audio or video file.** Drop a voice message, a meeting or a video on the window.
 - **Never loses a dictation.** The audio is on the disk while you speak. If the machine stops in the middle, the text is there
   at the next start.
-
-![The home page of Plume](docs/images/home-light.png)
 
 | | macOS | Windows |
 |---|---|---|

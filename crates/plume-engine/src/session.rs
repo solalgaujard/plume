@@ -170,12 +170,15 @@ impl DictationSession {
         }
     }
 
-    /// While the person speaks: shows the last words heard, and gets the AI ready once the text looks like it needs it.
-    /// Shows nothing on a machine that would take too long.
-    pub fn go_live(self: &Arc<Self>, show: impl Fn(&str) + Send + 'static) {
+    /// While the person speaks, gets the AI ready once the text looks like it needs it: glances at the last words, on a
+    /// machine quick enough for it.
+    pub fn watch_for_ai(self: &Arc<Self>) {
         /// How much is listened to again, and how often. A glimpse is followed by five times its length of rest.
         const WINDOW: usize = 8 * SAMPLE_RATE;
         const EVERY: Duration = Duration::from_millis(500);
+        if !self.ctx.settings.ai_enabled(self.ctx.style) {
+            return;
+        }
         let session = self.clone();
         std::thread::spawn(move || {
             let DictationSession { ctx, services, .. } = &*session;
@@ -185,14 +188,11 @@ impl DictationSession {
                 let started = Instant::now();
                 let heard = services.transcriber.glimpse(&audio, hints).filter(|words| !is_noise(words));
                 let text = join_words(&heard.unwrap_or_default());
-                if !text.is_empty() {
-                    show(&text);
-                }
                 // The professional tone always asks the AI, and so does a long text.
                 let polish = ctx.settings.polish(ctx.style) && (!text.is_empty() || seconds(&audio) > 2.0);
                 let wanted = polish || text_rules::needs_ai(&text) || session.duration() > 30.0;
                 let language = if text.is_empty() { ctx.interface } else { Lang::of_text(&text) };
-                if wanted && ctx.settings.ai_enabled(ctx.style) && !session.is_command() && prepared != Some((language, chunk)) {
+                if wanted && !session.is_command() && prepared != Some((language, chunk)) {
                     prepared = Some((language, chunk));
                     cleanup::prepare(services.llms.as_ref(), &ctx.settings, ctx.style, language);
                 }
@@ -606,26 +606,24 @@ mod tests {
     }
 
     #[test]
-    fn words_show_while_the_person_speaks_and_the_ai_gets_ready() {
-        let live = |heard: &str, style: Style| {
+    fn the_ai_gets_ready_while_the_person_speaks() {
+        let prepared = |heard: &str, style: Style| {
             let llm = ScriptedLlm::new(vec![]);
             let services = Services { transcriber: Arc::new(Hears(words(heard, 1.0))), llms: Arc::new(ScriptedSource(llm.clone())), is_ordinary: |_| true };
             let ctx = DictationContext { style, ..context(|s| (s.engine, s.polish_engine) = (Engine::ClaudeCode, Engine::ClaudeCode)) };
             let session = Arc::new(DictationSession::new(ctx, services, None));
             session.append(&speech(3, 0));
-            let shown = Arc::new(Mutex::new(String::new()));
-            let screen = shown.clone();
-            session.go_live(move |text| *screen.lock().unwrap() = text.into());
-            wait_for(|| *shown.lock().unwrap() == heard);
+            session.watch_for_ai();
+            std::thread::sleep(Duration::from_millis(100));
             session.close();
             wait_for(|| Arc::strong_count(&session) == 1); // it stops with the speech
             let prepared = llm.prepared.lock().unwrap().len();
             prepared
         };
-        assert_eq!(live("on se voit demain à dix heures", Style::Chat), 0);
-        assert_eq!(live("on se voit demain non pardon jeudi", Style::Chat), 1);
-        assert_eq!(live("on se voit demain à dix heures", Style::Email), 1, "a professional tone always needs it");
-        assert_eq!(live("on se voit demain non pardon jeudi", Style::Code), 0);
+        assert_eq!(prepared("on se voit demain à dix heures", Style::Chat), 0);
+        assert_eq!(prepared("on se voit demain non pardon jeudi", Style::Chat), 1);
+        assert_eq!(prepared("on se voit demain à dix heures", Style::Email), 1, "a professional tone always needs it");
+        assert_eq!(prepared("on se voit demain non pardon jeudi", Style::Code), 0);
     }
 
     #[test]

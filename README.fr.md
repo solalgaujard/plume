@@ -5,7 +5,7 @@ là où est ton curseur, un cinquième de seconde plus tard sur un Mac récent. 
 
 *[Read me in English](README.md)*
 
-![La pastille de Plume, avec les mots pendant que tu parles](docs/images/live-words.png)
+![L'accueil de Plume](docs/images/home-light.png)
 
 ## Installer
 
@@ -33,7 +33,6 @@ ci-dessus évitent tout ça.
 ## Ce que fait Plume
 
 - **Écrit dans n'importe quelle app.** Maintiens Fn sur Mac, Ctrl+Windows sur PC. Deux appuis pour garder les mains libres.
-- **Montre les mots pendant que tu parles** : tu sais qu'elle t'entend.
 - **Reconnaît toute seule 25 langues d'Europe**, dont le français, l'anglais, l'allemand, l'espagnol et l'italien, sans jamais
   traduire l'une dans l'autre. 75 autres langues se choisissent dans les réglages.
 - **Écrit tes noms comme il faut.** Un mot dont elle n'est pas sûre, et qui sonne comme un nom de ton dictionnaire, est écrit
@@ -44,8 +43,6 @@ ci-dessus évitent tout ça.
 - **Transcrit n'importe quel fichier audio ou vidéo.** Dépose un message vocal, une réunion ou une vidéo sur la fenêtre.
 - **Ne perd jamais une dictée.** L'audio est sur le disque pendant que tu parles. Si la machine s'arrête au milieu, le texte
   t'attend au démarrage suivant.
-
-![L'accueil de Plume](docs/images/home-light.png)
 
 | | Mac | Windows |
 |---|---|---|

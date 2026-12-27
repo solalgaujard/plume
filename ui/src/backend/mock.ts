@@ -197,7 +197,6 @@ export function mockPillBackend(): MockPill {
     // Crosses the 30 s mark two seconds after opening: the clock appears while the pill is already open.
     crossing: { kind: 'listening', handsFree: false, command: false, since: now - 28_000 },
     handsfree: { kind: 'listening', handsFree: true, command: false, since: now },
-    words: { kind: 'listening', handsFree: false, command: false, since: now },
     command: { kind: 'listening', handsFree: false, command: true, since: now },
     processing: { kind: 'processing', command: false },
     message: { kind: 'message', text: 'Appris : Postgres, Margaux', isError: false },
@@ -221,18 +220,6 @@ export function mockPillBackend(): MockPill {
       const level = Math.max(0, Math.min(1, 0.45 + 0.35 * Math.sin(t / 3) + 0.25 * Math.sin(t * 1.7)));
       bus.emit('pill_level', { level });
     }, 100);
-  }
-  if (name === 'words') {
-    // As it comes from a real voice: eight seconds of words at most, and an ending that can change.
-    const words = (state.interfaceLanguage === 'en'
-      ? 'hi Julien, the mockup of the website is done, tell me if the photos of the Projects page work for you, and we can have a call on Thursday morning'
-      : 'salut Julien, on a fini la maquette du site, dis-moi si les photos de la page Projets te vont, et on se cale un appel jeudi matin').split(' ');
-    let said = 0;
-    const talk = setInterval(() => {
-      said = Math.min(words.length, said + 1 + (said % 3));
-      bus.emit('pill_words', { text: words.slice(Math.max(0, said - 20), said).join(' ') });
-      if (said === words.length) clearInterval(talk);
-    }, 500);
   }
   if (name === 'hover') queueMicrotask(() => bus.emit('pill_pointer', { hover: 'start', pressed: null }));
   return {

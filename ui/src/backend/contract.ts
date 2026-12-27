@@ -70,7 +70,6 @@ export interface Settings {
   keepClipboard: boolean;
   spokenCommands: boolean;
   autoLearn: boolean;
-  liveWords: boolean;
   autoReview: boolean;
   idlePill: boolean;
   autoUpdate: boolean;
@@ -365,8 +364,6 @@ export interface PillEvents {
   pill_phase: PillPhase;
   /** Loudness of the voice, from 0 to 1, ten times a second. */
   pill_level: { level: number };
-  /** The last words heard, while the person speaks: some eight seconds of them, twice a second. */
-  pill_words: { text: string };
   pill_pointer: { hover: PillAction | null; pressed: PillAction | null };
   pill_config: Omit<PillState, 'phase'>;
 }

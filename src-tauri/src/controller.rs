@@ -16,6 +16,7 @@ use plume_core::defaults;
 use plume_core::history::HistoryEntry;
 use plume_core::hotkey::{Action, Event};
 use plume_core::settings::{Engine, Settings, Style};
+use plume_core::text_rules;
 use plume_engine::audio::{self, Recorder};
 use plume_engine::cleanup;
 use plume_engine::session::{DictationContext, DictationResult, DictationSession, Services};
@@ -532,7 +533,7 @@ pub fn insert_after(plume: &Arc<Plume>, text: String, delay: Duration) {
 fn insert(plume: &Arc<Plume>, text: &str) {
     let settings = plume.settings();
     let previous = if settings.smart_spacing { plume_platform::char_before_cursor() } else { None };
-    let space = if previous.is_some_and(|previous| plume_platform::needs_space(previous, text)) { " " } else { "" };
+    let space = if previous.is_some_and(|previous| text_rules::needs_space(previous, text)) { " " } else { "" };
     let plume = plume.clone();
     plume_platform::insert_text(&format!("{space}{text}"), settings.keep_clipboard, move |copied| {
         log::warn!("the text was not taken (in the clipboard: {copied})");
@@ -567,11 +568,11 @@ fn deliver(plume: &Arc<Plume>, Delivery { session, text, stopped, lost, unplugge
         let asked = Instant::now();
         // An app that does not show its selection lets it be copied.
         let selection = plume_platform::selected_text().or_else(plume_platform::selected_text_by_copy).filter(|text| !text.is_empty());
-        match cleanup::command(plume.as_ref(), &result.text, selection.as_deref(), settings, lang) {
+        match cleanup::command(plume.as_ref(), &result.text, selection.as_deref(), settings) {
             Ok(written) => result.text = written,
             Err(error) => {
                 log::error!("dictation {sid}: command mode failed: {error}");
-                return plume.pill.flash(plume, &error.to_string(), true, 3.5);
+                return plume.pill.flash(plume, &format!("{} {}", lang.pick("Mode commande :", "Command mode:"), error.message(lang)), true, 3.5);
             }
         }
         command_seconds = asked.elapsed().as_secs_f64();

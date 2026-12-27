@@ -9,7 +9,7 @@ import { PageScaffold, RuledSection, ScrollColumn, SettingRow } from '../compone
 import { Menu } from '../components/Menu';
 import { showToast } from '../components/Toast';
 import { scenario } from '../dev/options';
-import { useI18n, type MessageKey } from '../i18n';
+import { isPlural, useI18n, type MessageKey } from '../i18n';
 import * as F from '../lib/formats';
 import { STYLES, TONES, toneFor, tonePatch, type Tone } from '../lib/settings';
 
@@ -178,7 +178,7 @@ export function AIPage() {
           {absent > 0 && (
             <div className="row-link">
               <LinkButton onClick={() => setShowAbsent((v) => !v)}>
-                {showAbsent ? t('ai.hideAbsent', { device }) : t(lang === 'fr' ? (absent >= 2 ? 'ai.showAbsent_many' : 'ai.showAbsent_one') : absent === 1 ? 'ai.showAbsent_one' : 'ai.showAbsent_many', { n: F.count(lang, absent), device })}
+                {showAbsent ? t('ai.hideAbsent', { device }) : t(isPlural(lang, absent) ? 'ai.showAbsent_many' : 'ai.showAbsent_one', { n: F.count(lang, absent), device })}
               </LinkButton>
             </div>
           )}

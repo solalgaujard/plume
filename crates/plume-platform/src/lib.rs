@@ -20,14 +20,18 @@ mod windows;
 use windows as imp;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-mod unsupported;
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-use unsupported as imp;
+compile_error!("Plume runs on macOS and Windows");
+
+use std::sync::{Mutex, MutexGuard};
 
 use plume_core::hotkey::{Hotkey, Key};
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// What the listener reports. Positions are in screen coordinates from the top-left corner of the main
-/// screen, in the unit of `pointer_scale` (points on Mac, physical pixels on Windows).
+/// screen, in points on Mac, in physical pixels on Windows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InputEvent {
     /// The dictation key went down or up. `command`: the command-mode modifier is held.
@@ -49,7 +53,6 @@ pub type InputHandler = Box<dyn FnMut(InputEvent) -> bool + Send>;
 pub enum PlatformError {
     /// The system refuses to let this app listen to the keyboard (macOS: Accessibility not granted).
     NotPermitted,
-    Unsupported,
     Other(String),
 }
 
@@ -57,7 +60,6 @@ impl std::fmt::Display for PlatformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PlatformError::NotPermitted => write!(f, "the system does not allow this app to listen to the keyboard"),
-            PlatformError::Unsupported => write!(f, "not supported on this system"),
             PlatformError::Other(message) => write!(f, "{message}"),
         }
     }
@@ -147,11 +149,6 @@ pub fn set_accessibility_tree(pid: u32, on: bool) {
 /// Writes the sound of an audio or video file as a WAV file. Returns whether the system could read it.
 pub fn convert_to_wav(from: &std::path::Path, to: &std::path::Path) -> bool {
     imp::convert_to_wav(from, to)
-}
-
-/// Current position of the mouse, same coordinates as `InputEvent::MouseMove`.
-pub fn cursor_position() -> (f64, f64) {
-    imp::cursor_position()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,18 +244,6 @@ pub fn is_ordinary_word(word: &str) -> bool {
     imp::spelling_known(word, &["fr", "en", "de", "es", "it", "pt", "nl"]).unwrap_or(true)
 }
 
-/// Whether a space is needed between what is before the cursor and the text about to be written.
-pub fn needs_space(previous: char, text: &str) -> bool {
-    let Some(first) = text.chars().next() else { return false };
-    if previous.is_whitespace() || "([{«\"'’/-@".contains(previous) {
-        return false;
-    }
-    if ".,;:!?)]}»…".contains(first) || first == '\n' || first == '\r' {
-        return false;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,17 +271,5 @@ mod tests {
         assert!((10.9..11.5).contains(&seconds), "{seconds} seconds at {} Hz", number(24));
         assert!(!convert_to_wav(&samples.join("README.md"), &wav));
         let _ = std::fs::remove_file(wav);
-    }
-
-    #[test]
-    fn space_before_the_text() {
-        assert!(needs_space('a', "bonjour"));
-        assert!(needs_space('.', "Bonjour"));
-        assert!(!needs_space(' ', "bonjour"));
-        assert!(!needs_space('(', "bonjour"));
-        assert!(!needs_space('a', ", puis"));
-        assert!(!needs_space('a', "\nligne"));
-        assert!(!needs_space('a', ""));
-        assert!(!needs_space('’', "est"));
     }
 }

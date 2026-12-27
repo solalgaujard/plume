@@ -65,7 +65,6 @@ export const fr = {
   'common.readAll': 'Tout lire',
   'common.becomes': 'devient',
   'common.clearSearch': 'Effacer la recherche',
-  'common.search': 'Rechercher',
   'common.dictation_one': 'dictée',
   'common.dictation_many': 'dictées',
   'common.word_one': 'mot',
@@ -147,7 +146,7 @@ export const fr = {
   'history.tag.raw': 'Brut',
   'history.wait': 'attente {value}',
   'history.byAI': "relue par l'IA",
-  'history.aiDiscardedNote': "L'IA a été {what} : le texte collé est celui des règles, sans reformulation.",
+  'history.aiDiscardedNote': "L'IA n'a pas servi ({why}) : le texte collé est celui des règles, sans reformulation.",
   'history.correct': 'Corriger',
   'history.correctHelp': "Corrige un nom mal écrit : Plume l'apprend, même pour une dictée faite dans le terminal",
   'history.showRaw': 'Voir le brut',
@@ -306,7 +305,8 @@ export const fr = {
   'imp.forgot': 'Plume a oublié « {word} »',
   'imp.applied': 'Appris par la revue',
   'imp.newWord': 'Nouveau mot',
-  'imp.confidence': 'confiance {value}',
+  'imp.confidence.haute': 'confiance haute',
+  'imp.confidence.moyenne': 'confiance moyenne',
 
   // Settings
   'set.appearance': 'Apparence',
@@ -421,10 +421,8 @@ export const fr = {
   'pill.idle': 'Clique ou maintiens {key} pour dicter',
   'pill.command': 'Commande',
   'pill.finish': 'Finir',
-  'pill.start': 'Dicter en mains libres',
   'pill.finishLabel': 'Finir la dictée',
   'pill.cancelLabel': 'Annuler la dictée',
-  'pill.dismissLabel': 'Fermer le message',
 } as const;
 
 export type MessageKey = keyof typeof fr;

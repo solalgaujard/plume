@@ -93,11 +93,10 @@ export function SnippetsPage() {
 /** A shortcut in the list: on the left what you say, on the right what Plume writes. A click opens it for editing. */
 function SnippetRow({ sn, issue, onEdit, onRemove }: { sn: Snippet; issue: string; onEdit: () => void; onRemove: () => void }) {
   const { t, lang } = useI18n();
-  const quote = (s: string) => (lang === 'fr' ? `« ${s} »` : `“${s}”`);
   return (
     <div className="snippet-row" onClick={(e) => { if (!(e.target as HTMLElement).closest('button')) onEdit(); }}>
       <div className="snippet-line">
-        <span className="snippet-trigger">{quote(sn.trigger)}</span>
+        <span className="snippet-trigger">{F.quote(lang, sn.trigger)}</span>
         <div className="snippet-body">
           <span className="snippet-text">{sn.text}</span>
           {issue && <span className="problem">{issue}</span>}

@@ -1,6 +1,6 @@
 /*
  * The pill. Always dark: ivory ink on night, whatever the theme of the app.
- * With the system glass (`data-glass="true"`): the glass is behind the web view, on a light ink layer (68 %) that
+ * With the system glass (`data-glass="true"`): the glass is behind the web view, on a light ink layer that
  * keeps it dark on a white page; the engine draws both and follows the shape the pill sends. The pill adds a sheen
  * that catches the top and a half-point edge. Without glass: an almost opaque ink, with the same edge.
  */

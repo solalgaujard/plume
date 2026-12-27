@@ -113,14 +113,14 @@ function Suggestion({ s, children }: { s: ReviewSuggestion; children: ReactNode 
   const { t, lang } = useI18n();
   const meta: string[] = [];
   if (s.kind !== 'correction') meta.push(t('imp.newWord'));
-  if (s.status === 'proposée') meta.push(t('imp.confidence', { value: s.confidence }));
+  if (s.status === 'proposée') meta.push(t(`imp.confidence.${s.confidence}`));
   if (s.reason) meta.push(s.reason);
   return (
     <div className="suggestion">
       <div className="suggestion-text">
         <FixText from={s.kind === 'correction' ? s.from : null} to={s.to} />
         {meta.length > 0 && <span className="secondary-text clamp-3">{meta.join(' · ')}</span>}
-        {s.example && s.status === 'proposée' && <span className="example clamp-2">{lang === 'fr' ? `« ${s.example} »` : `“${s.example}”`}</span>}
+        {s.example && s.status === 'proposée' && <span className="example clamp-2">{F.quote(lang, s.example)}</span>}
       </div>
       <div className="suggestion-actions">{children}</div>
     </div>

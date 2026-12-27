@@ -16,7 +16,6 @@ fn main() {
     println!("fn key does nothing: {:?}", fn_key_does_nothing());
     let app = front_app();
     println!("front app: id={} name={} pid={} title={} chars", app.id, app.name, app.pid, app.window_title.chars().count());
-    println!("cursor: {:?}", cursor_position());
     println!("focused text: {:?} chars", focused_text().map(|t| t.chars().count()));
     println!("char before cursor: {}", if char_before_cursor().is_some() { "yes" } else { "none" });
     println!("selected text: {:?} chars", selected_text().map(|t| t.chars().count()));

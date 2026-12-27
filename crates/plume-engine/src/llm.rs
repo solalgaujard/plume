@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
+use plume_core::lang::Lang;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -20,6 +21,23 @@ pub enum LlmError {
     Refusal,
     #[error("the answer of the model is too long")]
     Cut,
+    #[error("no engine is chosen")]
+    NoEngine,
+}
+
+impl LlmError {
+    /// What the person reads. The details come from elsewhere, in English.
+    pub fn message(&self, lang: Lang) -> String {
+        let (fr, en, why) = match self {
+            LlmError::Unavailable(why) => ("moteur IA indisponible", "AI engine unavailable", Some(why)),
+            LlmError::Api(why) => ("erreur de l'IA", "AI error", Some(why)),
+            LlmError::Refusal => ("demande refusée par le modèle", "request refused by the model", None),
+            LlmError::Cut => ("réponse trop longue", "answer too long", None),
+            LlmError::NoEngine => ("choisis un moteur IA dans les réglages", "choose an AI engine in the settings", None),
+        };
+        let what = lang.pick(fr, en);
+        why.map_or(what.into(), |why| format!("{what}, {why}"))
+    }
 }
 
 pub trait Llm: Send + Sync {
@@ -252,10 +270,15 @@ impl Llm for ClaudeApiLlm {
             "messages": [{ "role": "user", "content": user }],
         });
         let headers = [("x-api-key", self.key.as_str()), ("anthropic-version", "2023-06-01")];
-        let (status, reply) = post_json("https://api.anthropic.com/v1/messages", &headers, &body, Duration::from_secs(60))
+        let (status, reply) = post_json("https://api.anthropic.com/v1/messages", &headers, &body, patience(max_tokens))
             .map_err(|error| LlmError::Api(format!("Claude: {error}")))?;
         Self::read_reply(status, &reply)
     }
+}
+
+/// The command mode can ask for a long text. A dictation waits less: the next ones wait behind it.
+fn patience(max_tokens: usize) -> Duration {
+    Duration::from_secs(if max_tokens > 4096 { 60 } else { 25 })
 }
 
 // Local server
@@ -305,7 +328,7 @@ impl Llm for LocalLlm {
             "max_tokens": max_tokens,
             "stream": false,
         });
-        let (status, reply) = post_json(&self.url, &[], &body, Duration::from_secs(60))
+        let (status, reply) = post_json(&self.url, &[], &body, patience(max_tokens))
             .map_err(|_| LlmError::Unavailable("local model: no answer".into()))?;
         Self::read_reply(status, &reply)
     }

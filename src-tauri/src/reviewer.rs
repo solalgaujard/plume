@@ -92,7 +92,8 @@ fn ask(plume: &Plume, sample: &[HistoryEntry], settings: &Settings) -> Result<Pr
         .collect();
     let fixes: Vec<String> = settings.fixes.iter().map(|fix| format!("{} → {}", fix.from, fix.to)).collect();
     let user = format!(
-        "Vocabulaire actuel : {}\nCorrections actuelles : {}\nDictées récentes (texte entendu, puis texte final s'il diffère) :\n{}",
+        "Langue des raisons : {}\nVocabulaire actuel : {}\nCorrections actuelles : {}\nDictées récentes (texte entendu, puis texte final s'il diffère) :\n{}",
+        plume.lang().pick("français", "anglais"),
         settings.vocabulary.join(", "),
         fixes.join(" ; "),
         dictations.join("\n")

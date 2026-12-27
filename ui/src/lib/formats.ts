@@ -3,8 +3,6 @@ import { isPlural, translate, type Lang, type MessageKey } from '../i18n';
 
 /** Non-breaking space (between a number and its unit). */
 export const NBSP = '\u00a0';
-/** Narrow non-breaking space: French thousands separator. */
-export const NNBSP = '\u202f';
 
 const intl = { fr: 'fr-FR', en: 'en-GB' } as const;
 
@@ -24,6 +22,10 @@ export function compact(lang: Lang, n: number): string {
 /** « 1 dictée », « 0 dictée », « 2 dictées »: the plural starts at 2 in French, at anything but 1 in English. */
 export function plural(lang: Lang, n: number, one: MessageKey, many: MessageKey): string {
   return count(lang, n) + NBSP + translate(lang, isPlural(lang, n) ? many : one);
+}
+
+export function quote(lang: Lang, s: string): string {
+  return lang === 'fr' ? `« ${s} »` : `“${s}”`;
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');

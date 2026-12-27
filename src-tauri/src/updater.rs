@@ -63,6 +63,8 @@ pub fn install(plume: &Arc<Plume>) {
     });
     if let Err(error) = installed {
         *lock(&plume.update) = None; // tried again tomorrow
+        plume.emit_system();
+        crate::tray::refresh(&plume.app);
         log::error!("the new version was not installed: {error}");
         let text = plume.lang().pick("La nouvelle version n'a pas pu s'installer", "The new version could not be installed");
         return plume.pill.flash(plume, text, true, 4.0);

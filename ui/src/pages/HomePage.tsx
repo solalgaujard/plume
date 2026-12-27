@@ -5,7 +5,7 @@ import { hotkeyOption, hotkeyShort, isReady, transcriptionText } from '../app/de
 import { KeyCap, deviceName } from '../components/Bits';
 import { LinkButton } from '../components/Button';
 import { RuledSection, ScrollColumn, StepRow, Rule } from '../components/Layout';
-import { useI18n } from '../i18n';
+import { isPlural, useI18n } from '../i18n';
 import * as F from '../lib/formats';
 import { HistoryRow } from './HistoryRow';
 
@@ -48,7 +48,7 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
     const st = stats.lifetime;
     const savedMin = (s: typeof st) => Math.max(0, s.words / 40 - s.seconds / 60);
     const wpm = st.seconds > 5 ? Math.round(st.words / (st.seconds / 60)) : 0;
-    const word = (n: number) => t(lang === 'fr' ? (n >= 2 ? 'common.word_many' : 'common.word_one') : n === 1 ? 'common.word_one' : 'common.word_many');
+    const word = (n: number) => t(isPlural(lang, n) ? 'common.word_many' : 'common.word_one');
     const tiles = [
       { label: t('home.fig.today'), value: F.count(lang, today.words), unit: word(today.words), detail: F.plural(lang, today.dictations, 'common.dictation_one', 'common.dictation_many') },
       { label: t('home.fig.savedToday'), value: F.saved(savedMin(today)), unit: '', detail: t('home.fig.keyboard') },
@@ -104,7 +104,7 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
             detail={status.transcription.state === 'ready' ? t('home.step.modelReady', { device }) : transcriptionText(status, i18n)} />
           {system.claudeCode && (
             <StepRow done={settings.engine !== 'off'} optional title={t('home.step.ai')} detail={t('home.step.aiDetail')} button={t('home.step.aiButton')}
-              onAction={() => updateSettings({ engine: 'claudeCode', polishEngine: 'claudeCode', autoReview: true })} />
+              onAction={() => updateSettings({ engine: 'claudeCode', polishEngine: 'claudeCode' })} />
           )}
           <StepRow done={stats.lifetime.dictations > 0} title={t('home.step.first')} detail={t('home.step.firstDetail', { key })} />
         </RuledSection>
@@ -143,7 +143,7 @@ function Gesture({ keys = [], spoken, hint, effect }: { keys?: KeyToken[]; spoke
     <div className="gesture">
       <div className="gesture-keys">
         {spoken ? (
-          <span className="gesture-spoken">{lang === 'fr' ? `« ${spoken} »` : `“${spoken}”`}</span>
+          <span className="gesture-spoken">{F.quote(lang, spoken)}</span>
         ) : (
           <>
             {keys.map((k, i) => <KeyCap key={i} token={k} />)}

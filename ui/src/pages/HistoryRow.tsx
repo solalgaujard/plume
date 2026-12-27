@@ -5,7 +5,7 @@ import { ActionButton, Button, IconButton, LinkButton } from '../components/Butt
 import { Tag } from '../components/Bits';
 import { useI18n } from '../i18n';
 import * as F from '../lib/formats';
-import { aiDiscarded, appLabel, editorHeight, isLong, kind, words } from '../lib/history';
+import { aiDiscarded, aiReason, appLabel, editorHeight, isLong, kind, words } from '../lib/history';
 
 interface Props {
   e: HistoryEntry;
@@ -119,13 +119,13 @@ export const HistoryRow = memo(function HistoryRow({ e, expanded, onExpand, onDe
           {cancelled && <Tag text={t('history.tag.cancelled')} tone="accent" title={t('history.tag.cancelledHelp')} />}
           {k === 'command' && <Tag text={t('history.tag.command')} />}
           {k === 'retranscription' && <Tag text={t('history.tag.retranscribed')} />}
-          {discarded && <Tag text={t('history.tag.aiDiscarded')} tone="negative" title={e.ia ?? ''} />}
+          {discarded && <Tag text={t('history.tag.aiDiscarded')} tone="negative" title={aiReason(e)} />}
           {showRaw && <Tag text={t('history.tag.raw')} />}
           {!expanded && long && <LinkButton onClick={() => setExpanded(true)}>{t('common.readAll')}</LinkButton>}
         </div>
         {note && <p className="hrow-note">{note}</p>}
-        {expanded && !editing && discarded && e.ia && (
-          <p className="hrow-warning">{t('history.aiDiscardedNote', { what: e.ia })}</p>
+        {expanded && !editing && discarded && (
+          <p className="hrow-warning">{t('history.aiDiscardedNote', { why: aiReason(e) })}</p>
         )}
         {!expanded && cancelled && !editing && (
           <div className="hrow-quick">

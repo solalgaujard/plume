@@ -99,7 +99,7 @@ pub fn clean(source: &dyn LlmSource, request: &CleanRequest) -> CleanOutcome {
             }
             Err(error) => {
                 log::error!("clean-up call failed: {error}");
-                return CleanOutcome::Failed(error.to_string());
+                return CleanOutcome::Failed(error.message(request.interface));
             }
         }
     }
@@ -108,17 +108,11 @@ pub fn clean(source: &dyn LlmSource, request: &CleanRequest) -> CleanOutcome {
 }
 
 /// Command mode: transforms the selection following the spoken instruction, or writes the requested text.
-pub fn command(source: &dyn LlmSource, instruction: &str, selection: Option<&str>, settings: &Settings, interface: Lang) -> Result<String, LlmError> {
+pub fn command(source: &dyn LlmSource, instruction: &str, selection: Option<&str>, settings: &Settings) -> Result<String, LlmError> {
     let llm = [settings.polish_engine, settings.engine]
         .into_iter()
         .find_map(|engine| source.llm(engine, settings))
-        .ok_or_else(|| {
-            LlmError::Unavailable(
-                interface
-                    .pick("Mode commande : choisis un moteur IA dans les réglages", "Command mode: choose an AI engine in the settings")
-                    .to_string(),
-            )
-        })?;
+        .ok_or(LlmError::NoEngine)?;
     let (system, user) = cleaner::command_prompts(instruction, selection, Lang::of_text(instruction));
     // A translation can be longer than its text.
     let max_tokens = (2048 + selection.map_or(0, |text| text.split_whitespace().count() * 4)).min(32_000);
@@ -215,7 +209,7 @@ mod tests {
         let settings = with_ai();
         let script = ScriptedLlm::new(vec![Err(LlmError::Api("Claude Code: no answer".into())), Ok("<texte>jamais lu</texte>")]);
         let outcome = clean(&ScriptedSource(script.clone()), &request("salut Marc tu peux m'envoyer le devis lundi", &settings, Style::Chat));
-        assert_eq!(outcome, CleanOutcome::Failed("Claude Code: no answer".into()));
+        assert_eq!(outcome, CleanOutcome::Failed("erreur de l'IA, Claude Code: no answer".into()));
         assert_eq!(script.calls.lock().unwrap().len(), 1);
     }
 
@@ -242,10 +236,10 @@ mod tests {
     fn command_mode_uses_the_selection() {
         let settings = with_ai();
         let script = ScriptedLlm::new(vec![Ok("<texte>Hello</texte>")]);
-        let out = command(&ScriptedSource(script.clone()), "traduis en anglais", Some("Bonjour"), &settings, Lang::Fr);
+        let out = command(&ScriptedSource(script.clone()), "traduis en anglais", Some("Bonjour"), &settings);
         assert_eq!(out, Ok("Hello".into()));
         let empty = ScriptedLlm::new(vec![Ok("<texte></texte>")]);
-        assert!(command(&ScriptedSource(empty), "traduis en anglais", Some("Bonjour"), &settings, Lang::Fr).is_err(), "the selection is not erased");
+        assert!(command(&ScriptedSource(empty), "traduis en anglais", Some("Bonjour"), &settings).is_err(), "the selection is not erased");
         assert!(script.calls.lock().unwrap()[0].1.contains("Bonjour"));
     }
 }

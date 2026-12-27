@@ -52,7 +52,7 @@ interrupted at any moment. The pill is always dark, whatever the theme.
 
 It never takes the keyboard focus: its window lets the mouse through, and its clicks and hover are read by the
 same listener that hears the dictation key. On macOS the glass under it is drawn by the system, on a light layer
-of ink (68 %) that keeps the glass dark on a white page.
+of ink that keeps the glass dark on a white page.
 
 ## Where it comes from
 

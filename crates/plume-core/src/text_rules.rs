@@ -267,6 +267,18 @@ pub fn words(text: &str) -> Vec<String> {
     plain.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
 }
 
+/// Whether a space is needed between what is before the cursor and the text about to be written.
+pub fn needs_space(previous: char, text: &str) -> bool {
+    let Some(first) = text.chars().next() else { return false };
+    if previous.is_whitespace() || "([{«\"'’/-@".contains(previous) {
+        return false;
+    }
+    if ".,;:!?)]}»…".contains(first) || first == '\n' || first == '\r' {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -366,5 +378,17 @@ mod tests {
         for text in ["Merci pour ton retour.", "Subtitles by Alice, thanks."] {
             assert_eq!(remove_hallucinations(text), text);
         }
+    }
+
+    #[test]
+    fn space_before_the_text() {
+        assert!(needs_space('a', "bonjour"));
+        assert!(needs_space('.', "Bonjour"));
+        assert!(!needs_space(' ', "bonjour"));
+        assert!(!needs_space('(', "bonjour"));
+        assert!(!needs_space('a', ", puis"));
+        assert!(!needs_space('a', "\nligne"));
+        assert!(!needs_space('a', ""));
+        assert!(!needs_space('’', "est"));
     }
 }

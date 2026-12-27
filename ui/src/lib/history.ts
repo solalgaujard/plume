@@ -24,6 +24,11 @@ export function aiDiscarded(e: HistoryEntry): boolean {
   return e.ia != null && !e.ia.startsWith('appliquée');
 }
 
+/** Why the text of the AI was not used. */
+export function aiReason(e: HistoryEntry): string {
+  return e.ia?.match(/\((.*)\)$/s)?.[1] ?? e.ia ?? '';
+}
+
 /** Text that does not fit in three lines: the row says so and offers to read it all. */
 export function isLong(text: string): boolean {
   return text.length > 250 || (text.match(/\n/g)?.length ?? 0) >= 3;
@@ -97,11 +102,4 @@ export function firstRows(grouped: HistoryDay[], limit: number): HistoryDay[] {
 export function editorHeight(text: string): number {
   const lines = text.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil([...l].length / 72)), 0);
   return Math.min(320, Math.max(84, lines * 20 + 20));
-}
-
-/** A list of dictations names the app only at the top, then when it changes from one dictation to the next. */
-export function namesApp(index: number, entries: HistoryEntry[]): boolean {
-  const e = entries[index];
-  if (!e || !e.app) return false;
-  return index === 0 || entries[index - 1]?.app !== e.app;
 }

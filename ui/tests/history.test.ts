@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { HistoryEntry } from '../src/backend/contract';
-import { aiDiscarded, appLabel, days, editorHeight, filter, firstRows, isLong, kind, namesApp, words } from '../src/lib/history';
+import { aiDiscarded, aiReason, appLabel, days, editorHeight, filter, firstRows, isLong, kind, words } from '../src/lib/history';
 
 const at = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z');
 const e = (over: Partial<HistoryEntry>): HistoryEntry => ({
@@ -72,9 +72,9 @@ describe('history presentation (HistoryQuery, HistoryLayout)', () => {
     expect(d[1]!.entries).toHaveLength(2);
   });
 
-  it('names the app only at the top and when it changes', () => {
-    const list = [e({ app: 'Mail' }), e({ app: 'Mail' }), e({ app: 'Code' }), e({ app: '' })];
-    expect(list.map((_, i) => namesApp(i, list))).toEqual([true, false, true, false]);
+  it('says why the AI was set aside, without the French word of the file', () => {
+    expect(aiReason(e({ ia: 'écartée (the model replied (“ok…”))' }))).toBe('the model replied (“ok…”)');
+    expect(aiReason(e({ ia: 'en échec' }))).toBe('en échec');
   });
 
   it('sizes the correction box to the text', () => {

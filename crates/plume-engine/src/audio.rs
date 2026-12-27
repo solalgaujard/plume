@@ -333,6 +333,7 @@ pub fn load_wav_16k(path: &Path) -> Result<Vec<f32>, EngineError> {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use std::time::Instant;
 
     fn level(samples: &[f32]) -> f32 {
         level_of((samples.iter().map(|v| v * v).sum::<f32>() / samples.len() as f32).sqrt())
@@ -430,12 +431,15 @@ mod tests {
         let got = Arc::new(Mutex::new(Vec::new()));
         let sink = got.clone();
         recorder.deliver(move |s| sink.lock().unwrap().extend(s), |_| {}).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
+        let started = Instant::now();
+        while got.lock().unwrap().len() <= 3200 {
+            assert!(started.elapsed() < Duration::from_secs(10), "the file does not play");
+            std::thread::sleep(PACE);
+        }
         assert_eq!(recorder.stop(), 0.0);
         let samples = got.lock().unwrap();
-        assert!(samples.len() >= 3200 && samples.len() < 16_000, "{}", samples.len());
-        assert!((samples[100] - 0.25).abs() < 0.01);
-        assert_eq!(*samples.last().unwrap(), 0.0);
+        assert!(samples[..3200].iter().all(|sample| (sample - 0.25).abs() < 0.01));
+        assert!(samples[3200..].iter().all(|sample| *sample == 0.0), "then silence");
     }
 
     #[test]

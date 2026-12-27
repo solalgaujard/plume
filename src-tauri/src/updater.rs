@@ -25,8 +25,11 @@ pub fn tick(plume: &Arc<Plume>) {
     }
 }
 
-fn look(plume: &Plume) -> Result<()> {
-    let found = block_on(plume.app.updater()?.check())?;
+fn look(plume: &Arc<Plume>) -> Result<()> {
+    // On Windows, the installer ends Plume itself.
+    let closing = plume.clone();
+    let updater = plume.app.updater_builder().on_before_exit(move || crate::close(&closing)).build()?;
+    let found = block_on(updater.check())?;
     let version = |update: &Option<Update>| update.as_ref().map(|update| update.version.clone());
     let mut update = lock(&plume.update);
     let is_new = version(&found) != version(&update);

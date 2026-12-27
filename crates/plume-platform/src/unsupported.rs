@@ -31,6 +31,9 @@ pub fn selected_text_by_copy() -> Option<String> {
     None
 }
 pub fn set_accessibility_tree(_pid: u32, _on: bool) {}
+pub fn convert_to_wav(_from: &std::path::Path, _to: &std::path::Path) -> bool {
+    false
+}
 pub fn cursor_position() -> (f64, f64) {
     (0.0, 0.0)
 }

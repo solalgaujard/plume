@@ -1,15 +1,21 @@
 //! Windows adapter: low-level keyboard and mouse hooks for the dictation key and the pill, clipboard and
 //! Ctrl+V for insertion, UI Automation to read the field in front.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{mpsc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::core::{w, Interface, PWSTR};
+use windows::core::{w, Interface, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::MediaFoundation::{
+    MFAudioFormat_PCM, MFCreateMediaType, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFStartup, MFSTARTUP_LITE, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_AUDIO_STREAM, MF_VERSION,
+};
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
@@ -496,6 +502,55 @@ pub fn selected_text_by_copy() -> Option<String> {
     text.filter(|text| !text.is_empty())
 }
 
+/// Media Foundation reads what Windows can play. The sound is written as it is: its rate and channels are converted later.
+pub fn convert_to_wav(from: &Path, to: &Path) -> bool {
+    decode(from).and_then(|(format, sound)| {
+        let header = [b"RIFF".as_slice(), &(sound.len() as u32 + 36).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &format, b"data", &(sound.len() as u32).to_le_bytes()];
+        std::fs::write(to, [header.concat(), sound].concat()).map_err(Into::into)
+    })
+    .inspect_err(|error| log::warn!("{} cannot be read: {error}", from.display()))
+    .is_ok()
+}
+
+/// The sound of a file in 16-bit samples, with the 16 bytes that describe its format in a WAV file.
+fn decode(file: &Path) -> windows::core::Result<([u8; 16], Vec<u8>)> {
+    const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_LITE)?;
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(file), None)?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+        reader.SetStreamSelection(AUDIO, true)?;
+        let samples = MFCreateMediaType()?;
+        samples.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        samples.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM)?;
+        samples.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        reader.SetCurrentMediaType(AUDIO, None, &samples)?;
+        let kind = reader.GetCurrentMediaType(AUDIO)?;
+        let (channels, rate) = (kind.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?, kind.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?);
+        // Uncompressed (1), channels, rate, bytes per second, bytes per frame, 16 bits.
+        let numbers = [1 | (channels << 16), rate, rate * channels * 2, (channels * 2) | (16 << 16)].map(u32::to_le_bytes);
+        let mut format = [0; 16];
+        format.copy_from_slice(numbers.as_flattened());
+
+        let mut sound = Vec::new();
+        loop {
+            let (mut flags, mut sample) = (0, None);
+            reader.ReadSample(AUDIO, 0, None, Some(&mut flags), None, Some(&mut sample))?;
+            if let Some(sample) = sample {
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let (mut data, mut length) = (std::ptr::null_mut(), 0);
+                buffer.Lock(&mut data, None, Some(&mut length))?;
+                sound.extend_from_slice(std::slice::from_raw_parts(data, length as usize));
+                buffer.Unlock()?;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                return Ok((format, sound));
+            }
+        }
+    }
+}
+
 pub fn cursor_position() -> (f64, f64) {
     let mut point = POINT::default();
     unsafe {
@@ -815,7 +870,6 @@ pub fn os_version() -> String {
 }
 
 pub fn spelling_known(word: &str, languages: &[&str]) -> Option<bool> {
-    use windows::core::HSTRING;
     use windows::Win32::Globalization::{ISpellCheckerFactory, SpellCheckerFactory};
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

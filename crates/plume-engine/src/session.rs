@@ -37,6 +37,8 @@ pub struct DictationContext {
     pub sid: String,
     /// Language of the messages shown to the user.
     pub interface: Lang,
+    /// The recording of a talk rather than a dictation: the rules only, and paragraphs.
+    pub is_talk: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -246,7 +248,7 @@ impl DictationSession {
         let problem = outcomes.iter().find(|outcome| !outcome.is_applied());
         let result = DictationResult {
             raw: text_rules::join_chunks(&raw_parts),
-            text: text_rules::join_chunks(&text_parts),
+            text: if self.ctx.is_talk { text_rules::paragraphs(&text_parts) } else { text_rules::join_chunks(&text_parts) },
             seconds: self.duration(),
             failed: raws.iter().any(Option::is_none),
             ai: problem.or(outcomes.first()).map(|outcome| outcome.note()),
@@ -336,7 +338,8 @@ fn clean_chunks(heard: Receiver<Option<Vec<Word>>>, ctx: &DictationContext, wish
         let words: Vec<(&str, f32)> = words.iter().map(|w| (w.text.as_str(), w.confidence)).collect();
         let text = names::restore(&words, &ctx.settings.vocabulary, &services.is_ordinary);
         let previous = parts.last().map_or("", |(text, _)| text.as_str());
-        let llms = if wishes.command.load(Ordering::Relaxed) { None } else { Some(services.llms.as_ref()) };
+        let rules_only = ctx.is_talk || wishes.command.load(Ordering::Relaxed);
+        let llms = if rules_only { None } else { Some(services.llms.as_ref()) };
         parts.push(process(&text, ctx, previous, llms));
     }
     parts
@@ -463,6 +466,7 @@ mod tests {
             window_title: String::new(),
             sid: "abc123".into(),
             interface: Lang::Fr,
+            is_talk: false,
         }
     }
 

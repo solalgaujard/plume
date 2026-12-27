@@ -17,9 +17,10 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 
-use crate::controller::{self, Msg};
+use crate::controller::{self, Msg, Source};
 use crate::glass::{self, PillShape};
 use crate::pill::Zone;
 use crate::state::{keycaps, lock, plume, Plume};
@@ -132,6 +133,17 @@ pub fn paste_text(app: AppHandle, text: String) {
     controller::insert_after(&plume(&app), text, Duration::from_millis(350));
 }
 
+/// Asks for an audio or video file, and writes what is said in it.
+#[tauri::command]
+pub fn transcribe_file(app: AppHandle) {
+    let handle = app.clone();
+    app.dialog().file().pick_file(move |file| {
+        if let Some(path) = file.and_then(|file| file.into_path().ok()) {
+            plume(&handle).send(Msg::Transcribe(path, Source::File));
+        }
+    });
+}
+
 #[tauri::command]
 pub fn correct_dictation(app: AppHandle, id: Uuid, text: String) -> Reply<Value> {
     let plume = plume(&app);
@@ -194,7 +206,8 @@ pub fn try_cleanup(app: AppHandle, text: String, style: Style) -> Value {
     let settings = plume.settings();
     let engine = settings.engine_for(style);
     let interface = plume.lang();
-    let ctx = DictationContext { settings, style, app_name: "Plume".into(), app_id: String::new(), window_title: String::new(), sid: "essai".into(), interface };
+    let (app_name, sid) = ("Plume".into(), "essai".into());
+    let ctx = DictationContext { settings, style, app_name, app_id: String::new(), window_title: String::new(), sid, interface, is_talk: false };
     let started = Instant::now();
     let (text, outcome) = session::process(&text, &ctx, "", Some(&*plume));
     let (outcome, detail) = match outcome {

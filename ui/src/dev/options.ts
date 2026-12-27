@@ -1,12 +1,12 @@
 /**
  * Options of the browser preview (mock engine only), read from the URL:
- *   ?data=courant|extreme|vide  &scenario=deplie|copie|edition|recherche|sans-resultat|corrections|essai|installation|message
+ *   ?data=courant|extreme|vide  &scenario=deplie|copie|edition|recherche|sans-resultat|corrections|essai|installation|message|fichier
  *   &page=home…  &platform=macos|windows  &glass=1  &lang=fr|en  &rows=1200 (length of the `extreme` history)
  */
 import type { Page } from '../backend/contract';
 import type { DataSet } from '../backend/fixtures';
 
-export type Scenario = 'deplie' | 'copie' | 'edition' | 'recherche' | 'sans-resultat' | 'corrections' | 'essai' | 'installation' | 'message';
+export type Scenario = 'deplie' | 'copie' | 'edition' | 'recherche' | 'sans-resultat' | 'corrections' | 'essai' | 'installation' | 'message' | 'fichier';
 
 export interface DevOptions {
   data: DataSet;

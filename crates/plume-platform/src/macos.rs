@@ -3,6 +3,8 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -586,6 +588,12 @@ pub fn selected_text_by_copy() -> Option<String> {
     })
 }
 
+pub fn convert_to_wav(from: &Path, to: &Path) -> bool {
+    let mut convert = Command::new("/usr/bin/afconvert");
+    convert.args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"]).args([from, to]);
+    convert.output().is_ok_and(|output| output.status.success())
+}
+
 pub fn cursor_position() -> (f64, f64) {
     CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .and_then(CGEvent::new)
@@ -656,11 +664,11 @@ pub fn open_permission_settings(kind: PermissionKind) {
         PermissionKind::Accessibility => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
         PermissionKind::Microphone => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
     };
-    let _ = std::process::Command::new("/usr/bin/open").arg(url).spawn();
+    let _ = Command::new("/usr/bin/open").arg(url).spawn();
 }
 
 pub fn fn_key_does_nothing() -> Option<bool> {
-    let output = std::process::Command::new("/usr/bin/defaults")
+    let output = Command::new("/usr/bin/defaults")
         .args(["read", "com.apple.HIToolbox", "AppleFnUsageType"])
         .output()
         .ok()?;
@@ -761,7 +769,7 @@ pub fn restore_volume() {
 // ---------------------------------------------------------------------------------------------------------------
 
 fn command_output(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
+    let output = Command::new(program).args(args).output().ok()?;
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     (!text.is_empty()).then_some(text)
 }

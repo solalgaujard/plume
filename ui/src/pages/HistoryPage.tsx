@@ -119,6 +119,7 @@ export function HistoryPage() {
         className={cancelledOnly ? 'is-active' : undefined}
         trigger={<Icon name={cancelledOnly ? 'filter' : 'ellipsis'} size={16} />}
         items={[
+          { label: t('history.transcribeFile'), onSelect: () => void call('transcribe_file') },
           { label: t('history.cancelledOnly'), checked: cancelledOnly, onSelect: () => setCancelledOnly((v) => !v) },
           { label: t('history.clear'), destructive: true, separated: true, disabled: empty, onSelect: () => setConfirmClear(true) },
         ]}

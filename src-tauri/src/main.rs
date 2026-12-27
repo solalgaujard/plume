@@ -22,9 +22,9 @@ use chrono::{DateTime, Utc};
 use plume_core::log::{recent, FileLog};
 use plume_core::settings::Appearance;
 use plume_platform::{InputListener, Permission, PermissionKind, PlatformError};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use controller::Msg;
+use controller::{Msg, Source};
 use paths::Paths;
 use state::{lock, plume, Plume};
 
@@ -131,7 +131,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     setup::prepare(&plume);
     for path in plume.recordings.recover_interrupted() {
         log::warn!("a dictation was interrupted: its audio is transcribed now");
-        plume.send(Msg::Retranscribe { path, interrupted: true });
+        plume.send(Msg::Transcribe(path, Source::Interrupted));
     }
     std::thread::spawn(move || loop {
         updater::tick(&plume);
@@ -157,6 +157,7 @@ fn main() {
     }
     builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec![HIDDEN_FLAG])))
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
@@ -164,6 +165,7 @@ fn main() {
             commands::request_permission,
             commands::open_system_settings,
             commands::copy_text,
+            commands::transcribe_file,
             commands::paste_text,
             commands::correct_dictation,
             commands::remove_dictation,
@@ -190,6 +192,13 @@ fn main() {
             (WindowEvent::CloseRequested { api, .. }, "main") => {
                 api.prevent_close();
                 let _ = window.hide();
+            }
+            (WindowEvent::DragDrop(drag), "main") => {
+                let plume = plume(window.app_handle());
+                plume.emit("file_over", matches!(drag, DragDropEvent::Enter { .. } | DragDropEvent::Over { .. }));
+                if let DragDropEvent::Drop { paths, .. } = drag {
+                    paths.iter().for_each(|path| plume.send(Msg::Transcribe(path.clone(), Source::File)));
+                }
             }
             // The system went from light to dark: the paper behind the glass follows.
             (WindowEvent::ThemeChanged(theme), "main") => {

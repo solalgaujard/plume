@@ -11,6 +11,7 @@ let backend: Backend;
 let state: AppState;
 const listeners = new Set<Listener>();
 const navListeners = new Set<(e: Events['navigate']) => void>();
+const fileListeners = new Set<(over: boolean) => void>();
 
 function set(next: Partial<AppState>) {
   state = { ...state, ...next };
@@ -30,6 +31,7 @@ export async function initStore(b: Backend): Promise<AppState> {
   b.on('history_removed', ({ id }) => set({ history: state.history.filter((x) => x.id !== id) }));
   b.on('history_reset', (history) => set({ history }));
   b.on('navigate', (e) => navListeners.forEach((l) => l(e)));
+  b.on('file_over', (over) => fileListeners.forEach((l) => l(over)));
   return state;
 }
 
@@ -58,6 +60,11 @@ export function updateSettings(patch: Partial<Settings>): void {
 /** Local removal before the engine confirms (the event arrives too; filtering twice is harmless). */
 export function removeLocally(id: string): void {
   set({ history: state.history.filter((x) => x.id !== id) });
+}
+
+export function onFileOver(l: (over: boolean) => void): () => void {
+  fileListeners.add(l);
+  return () => fileListeners.delete(l);
 }
 
 export function onNavigate(l: (e: { page: Page; editLatest?: boolean }) => void): () => void {

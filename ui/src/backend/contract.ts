@@ -260,6 +260,8 @@ export interface Commands {
   copy_text: { args: { text: string }; result: void };
   /** Hides the window and writes the text in the app that was in front. */
   paste_text: { args: { text: string }; result: void };
+  /** Asks for an audio or video file, and writes what is said in it. */
+  transcribe_file: { args: undefined; result: void };
   /** Corrects a dictation by hand, and learns the names it fixes. */
   correct_dictation: { args: { id: string; text: string }; result: { entry: HistoryEntry; learned: string[]; corrections: number } };
   remove_dictation: { args: { id: string }; result: { index: number } };
@@ -298,6 +300,8 @@ export interface Events {
   history_removed: { id: string };
   /** Everything was replaced. */
   history_reset: HistoryEntry[];
+  /** A file is held over the window: dropped there, it is transcribed. */
+  file_over: boolean;
   /** From the menu bar. `editLatest`: with the last dictation being corrected. */
   navigate: { page: Page; editLatest?: boolean };
 }

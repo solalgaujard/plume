@@ -120,6 +120,7 @@ fn dictate(folder: &str, files: &[&String], language: String, vocabulary: Vec<St
             window_title: String::new(),
             sid: "cli".into(),
             interface: Lang::En,
+            is_talk: false,
         };
         let services = Services { transcriber: transcriber.clone(), llms: Arc::new(NoLlm), is_ordinary: |_| true };
         let session = DictationSession::new(ctx, services, None);

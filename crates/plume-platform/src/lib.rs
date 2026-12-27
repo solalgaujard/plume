@@ -143,6 +143,11 @@ pub fn set_accessibility_tree(pid: u32, on: bool) {
     imp::set_accessibility_tree(pid, on);
 }
 
+/// Writes the sound of an audio or video file as a WAV file. Returns whether the system could read it.
+pub fn convert_to_wav(from: &std::path::Path, to: &std::path::Path) -> bool {
+    imp::convert_to_wav(from, to)
+}
+
 /// Current position of the mouse, same coordinates as `InputEvent::MouseMove`.
 pub fn cursor_position() -> (f64, f64) {
     imp::cursor_position()
@@ -265,6 +270,21 @@ mod tests {
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64(&[0xff, 0xfe, 0xfd]), "//79");
+    }
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn the_sound_of_a_file_is_read() {
+        let samples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../plume-speech/whisper.cpp/samples");
+        let wav = std::env::temp_dir().join(format!("plume-test-{}.wav", std::process::id()));
+        assert!(convert_to_wav(&samples.join("jfk.mp3"), &wav));
+        let written = std::fs::read(&wav).unwrap();
+        let number = |at: usize| u32::from_le_bytes(written[at..at + 4].try_into().unwrap());
+        assert!(written.starts_with(b"RIFF") && written[8..12] == *b"WAVE");
+        let seconds = written.len() as f64 / f64::from(number(28));
+        assert!((10.9..11.5).contains(&seconds), "{seconds} seconds at {} Hz", number(24));
+        assert!(!convert_to_wav(&samples.join("README.md"), &wav));
+        let _ = std::fs::remove_file(wav);
     }
 
     #[test]

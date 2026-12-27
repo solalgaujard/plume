@@ -13,7 +13,8 @@ import { ImprovementPage } from '../pages/ImprovementPage';
 import { SettingsPage } from '../pages/SettingsPage';
 import { SnippetsPage } from '../pages/SnippetsPage';
 import { PAGE_ORDER, Sidebar } from './Sidebar';
-import { onNavigate, useApp } from './store';
+import { deviceName } from '../components/Bits';
+import { onFileOver, onNavigate, useApp } from './store';
 
 const darkQuery = typeof matchMedia === 'undefined' ? null : matchMedia('(prefers-color-scheme: dark)');
 
@@ -38,6 +39,20 @@ function PageView({ page, go }: { page: Page; go: (p: Page) => void }) {
     case 'settings': return <SettingsPage />;
     case 'diagnostics': return <DiagnosticsPage />;
   }
+}
+
+/** Covers the page while a file is held over the window. The app does the rest when it is dropped. */
+function DropFile() {
+  const i18n = useI18n();
+  const platform = useApp((s) => s.system.platform);
+  const [over, setOver] = useState(scenario('fichier'));
+  useEffect(() => onFileOver(setOver), []);
+  return (
+    <div className="drop-file" data-over={over} aria-hidden={!over}>
+      <p className="heading">{i18n.t('history.dropFile')}</p>
+      <p className="label-muted">{i18n.t('history.dropFileDetail', { device: deviceName(platform, i18n) })}</p>
+    </div>
+  );
 }
 
 function Window() {
@@ -90,6 +105,7 @@ function Window() {
       <Sidebar page={page} go={setPage} systemDark={systemDark} />
       <main className="detail" aria-label={t(`page.${page}`)}>
         <PageView key={page} page={page} go={setPage} />
+        <DropFile />
         <ToastView />
       </main>
       <Announcer />

@@ -234,6 +234,18 @@ pub fn join_chunks<S: AsRef<str>>(chunks: &[S]) -> String {
     out.trim().to_string()
 }
 
+/// The same for the recording of a talk: a new paragraph where a sentence ends with a chunk.
+pub fn paragraphs<S: AsRef<str>>(chunks: &[S]) -> String {
+    let mut out = String::new();
+    for chunk in chunks.iter().map(|chunk| chunk.as_ref().trim()).filter(|chunk| !chunk.is_empty()) {
+        if !out.is_empty() {
+            out.push_str(if out.ends_with(['.', '!', '?', '…']) { "\n\n" } else { " " });
+        }
+        out.push_str(chunk);
+    }
+    out
+}
+
 /// The words of a text, in lower case and without accents.
 pub fn words(text: &str) -> Vec<String> {
     let plain = u::fold_diacritics(&text.to_lowercase());
@@ -244,6 +256,13 @@ pub fn words(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn chunks_are_joined_as_a_text_or_as_paragraphs() {
+        let chunks = ["Bonjour à tous.", "", "On commence par", "le budget. ", "Des questions ?"];
+        assert_eq!(join_chunks(&chunks), "Bonjour à tous. On commence par le budget. Des questions ?");
+        assert_eq!(paragraphs(&chunks), "Bonjour à tous.\n\nOn commence par le budget.\n\nDes questions ?");
+    }
 
     #[test]
     fn hesitations_go() {

@@ -12,7 +12,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{include_image, AppHandle, Emitter, Wry};
 use uuid::Uuid;
 
-use crate::controller::{self, Msg};
+use crate::controller::{self, Msg, Source};
 use crate::state::{lock, plume, Activity};
 
 const ID: &str = "plume";
@@ -59,6 +59,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         .item(&item("correct", lang.pick("Corriger la dernière dictée…", "Correct the last dictation…"), !recent.is_empty())?)
         .item(&copy.build()?)
         .item(&again.build()?)
+        .item(&item("file", lang.pick("Transcrire un fichier…", "Transcribe a file…"), true)?)
         .separator()
         .item(&PredefinedMenuItem::quit(app, Some(lang.pick("Quitter Plume", "Quit Plume")))?)
         .build()
@@ -142,7 +143,8 @@ fn chosen(app: &AppHandle, id: &str) {
                 plume.pill.flash(&plume, plume.lang().pick("Copié", "Copied"), false, 1.4);
             }
         }
-        ("again", name) => plume.send(Msg::Retranscribe { path: plume.recordings.dir().join(name), interrupted: false }),
+        ("again", name) => plume.send(Msg::Transcribe(plume.recordings.dir().join(name), Source::Recording)),
+        ("file", _) => crate::commands::transcribe_file(app.clone()),
         _ => {}
     }
 }

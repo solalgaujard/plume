@@ -55,6 +55,7 @@ function createMock(): Backend {
       try { await navigator.clipboard.writeText(text); } catch { /* preview without clipboard access */ }
     },
     paste_text: () => undefined,
+    transcribe_file: () => undefined,
     correct_dictation: ({ id, text }) => {
       const i = state.history.findIndex((e) => e.id === id);
       const old = state.history[i];

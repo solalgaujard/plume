@@ -4,7 +4,7 @@
 //! keeps the time. Another writes the texts, one after the other, in the order they were spoken.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -21,6 +21,7 @@ use plume_engine::cleanup;
 use plume_engine::session::{DictationContext, DictationResult, DictationSession, Services};
 use plume_engine::sounds::{self, Sound};
 use plume_platform::{FrontApp, InputEvent, InputHandler, Permission, PermissionKind};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::pill::{Phase, PillAction};
@@ -42,13 +43,23 @@ pub enum Msg {
     /// What the dictation key asks for, and when it was pressed.
     Key(Action, Instant),
     Pill(PillAction),
-    /// Transcribes a recording. One that was `interrupted` goes to the history, one chosen in the menu to the clipboard
-    /// too.
-    Retranscribe { path: PathBuf, interrupted: bool },
+    /// Transcribes a file. The text goes to the history, and to the clipboard when the person asked for it.
+    Transcribe(PathBuf, Source),
     /// A text was written, or given up.
     Written(Arc<Text>),
     /// Something the pill shows may have changed.
     Refresh,
+}
+
+/// Where the audio of a file comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// A dictation that Plume did not have the time to write.
+    Interrupted,
+    /// A dictation kept, chosen in the menu.
+    Recording,
+    /// Any audio or video file.
+    File,
 }
 
 /// The dictation being spoken.
@@ -141,7 +152,7 @@ impl Controller {
                 self.cancel(false);
             }
             Msg::Pill(PillAction::Dismiss) => self.plume.pill.dismiss(&self.plume),
-            Msg::Retranscribe { path, interrupted } => self.retranscribe(path, interrupted),
+            Msg::Transcribe(path, source) => self.transcribe(path, source),
             Msg::Written(done) => self.writing.retain(|text| !Arc::ptr_eq(text, &done)),
             Msg::Refresh => {}
         }
@@ -353,38 +364,64 @@ impl Controller {
         std::thread::spawn(move || keep_cancelled(&plume, &session.ctx, &session.result("_annulee")));
     }
 
-    fn retranscribe(&mut self, path: PathBuf, interrupted: bool) {
-        let (plume, text) = (self.plume.clone(), self.expect(false));
+    fn transcribe(&mut self, path: PathBuf, source: Source) {
+        let (plume, lang) = (self.plume.clone(), self.plume.lang());
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // A talk takes a while: the pill stays free for dictations.
+        let text = if source == Source::File {
+            plume.pill.flash(&plume, lang.pick(&format!("Transcription de {name}…"), &format!("Transcribing {name}…")), false, 4.0);
+            None
+        } else {
+            Some(self.expect(false))
+        };
         std::thread::spawn(move || {
-            let lang = plume.lang();
-            let samples = audio::load_wav_16k(&path).unwrap_or_default();
+            let samples = read_audio(&path);
             // Nobody knows any more which window it was spoken for.
             let front = FrontApp { window_title: String::new(), ..plume_platform::front_app() };
-            let session = DictationSession::new(context(&plume, plume.settings(), &front), services(&plume), None);
+            let mut ctx = context(&plume, plume.settings(), &front);
+            if source == Source::File {
+                (ctx.app_name, ctx.is_talk) = (name, true);
+            }
+            let session = DictationSession::new(ctx, services(&plume), None);
             session.append(&samples);
             session.close();
             let result = session.result("");
-            let shortcut = paste_last_shortcut();
-            let (message, is_error) = if samples.is_empty() {
-                (lang.pick("Enregistrement illisible", "Unreadable recording").to_string(), true)
+            let (message, is_error, seconds) = if samples.is_empty() {
+                (lang.pick("Ce fichier n'a pas pu être lu", "This file could not be read").to_string(), true, 3.0)
             } else if result.failed {
-                (lang.pick("Transcription ratée, audio gardé", "Transcription failed, audio kept").to_string(), true)
+                (lang.pick("Transcription ratée, audio gardé", "Transcription failed, audio kept").to_string(), true, 3.0)
             } else if result.text.is_empty() {
-                (lang.pick("Rien entendu", "Nothing heard").to_string(), false)
+                (lang.pick("Rien entendu", "Nothing heard").to_string(), false, 3.0)
             } else {
                 plume.add_to_history(entry(&session.ctx, &result, HistoryEntry::RETRANSCRIPTION));
-                if interrupted {
-                    (lang.pick(&format!("Dictée interrompue retrouvée : {shortcut} pour la coller"), &format!("Interrupted dictation recovered: {shortcut} to paste it")).to_string(), false)
+                if source == Source::File {
+                    plume.emit("navigate", json!({ "page": "history" }));
+                }
+                if source == Source::Interrupted {
+                    let shortcut = paste_last_shortcut();
+                    (lang.pick(&format!("Dictée interrompue retrouvée : {shortcut} pour la coller"), &format!("Interrupted dictation recovered: {shortcut} to paste it")).to_string(), false, 8.0)
                 } else {
                     plume_platform::copy_to_clipboard(&result.text);
                     let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
-                    (lang.pick(&format!("Texte copié : {paste} pour coller"), &format!("Text copied: {paste} to paste")).to_string(), false)
+                    (lang.pick(&format!("Texte copié : {paste} pour coller"), &format!("Text copied: {paste} to paste")).to_string(), false, 5.0)
                 }
             };
-            plume.pill.flash(&plume, &message, is_error, if interrupted { 8.0 } else { 3.0 });
-            plume.send(Msg::Written(text));
+            plume.pill.flash(&plume, &message, is_error, seconds);
+            if let Some(text) = text {
+                plume.send(Msg::Written(text));
+            }
         });
     }
+}
+
+/// The sound of any audio or video file. Nothing when it cannot be read.
+fn read_audio(path: &Path) -> Vec<f32> {
+    audio::load_wav_16k(path).unwrap_or_else(|_| {
+        let wav = std::env::temp_dir().join(format!("plume-{}.wav", Uuid::new_v4()));
+        let samples = plume_platform::convert_to_wav(path, &wav).then(|| audio::load_wav_16k(&wav).ok()).flatten();
+        let _ = std::fs::remove_file(wav);
+        samples.unwrap_or_default()
+    })
 }
 
 /// Reads the keyboard and the mouse for the dictation key and the pill. Runs inside a hook of the system: nothing here
@@ -424,6 +461,7 @@ fn context(plume: &Plume, settings: Arc<Settings>, front: &FrontApp) -> Dictatio
         window_title: front.window_title.clone(),
         sid: Uuid::new_v4().simple().to_string()[..6].into(),
         interface: plume.lang(),
+        is_talk: false,
     }
 }
 

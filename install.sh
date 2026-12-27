@@ -18,7 +18,9 @@ curl -fL --progress-bar -o "$work/plume.tar.gz" "$releases/Plume_$arch.app.tar.g
 tar -xzf "$work/plume.tar.gz" -C "$work"
 codesign --verify --deep --strict -R="certificate leaf = H\"$certificate\"" "$work/Plume.app" || { echo "This is not a genuine Plume: nothing was installed." >&2; exit 1; }
 
-if [ "$apps" = /Applications ]; then pkill -x plume && sleep 1 || true; fi
+if [ "$apps" = /Applications ] && pkill -x plume; then
+  for _ in 1 2 3 4 5; do sleep 1; pgrep -qx plume || break; done
+fi
 [ ! -d "$apps/Plume.app" ] || mv "$apps/Plume.app" "$work/before"
 mv "$work/Plume.app" "$apps/"
 echo "Plume is in $apps."

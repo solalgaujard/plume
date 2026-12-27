@@ -123,6 +123,8 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let plume = Arc::new(Plume::new(app, paths, control));
     app.manage(plume.clone());
 
+    #[cfg(unix)]
+    close_when_asked(app)?;
     create_main_window(app, !is_hidden())?;
     pill::create(app)?;
     tray::create(app)?;
@@ -145,6 +147,15 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         reviewer::tick(&plume);
         std::thread::sleep(Duration::from_secs(10 * 60));
     });
+    Ok(())
+}
+
+/// Asked to end from outside (`pkill`, in the install line), Plume closes as from its menu.
+#[cfg(unix)]
+fn close_when_asked(app: &AppHandle) -> std::io::Result<()> {
+    let app = app.clone();
+    let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGTERM])?;
+    std::thread::spawn(move || signals.forever().for_each(|_| app.exit(0)));
     Ok(())
 }
 

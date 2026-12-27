@@ -24,6 +24,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native"] }
 chrono.workspace = true
 uuid.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.4"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSGeometry", "NSString", "NSObject", "NSArray", "NSProcessInfo"] }

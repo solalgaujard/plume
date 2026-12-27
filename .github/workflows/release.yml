@@ -75,5 +75,5 @@ jobs:
         shell: bash
         run: |
           key() { base64 --decode | sed -n 2p | base64 --decode | head -c 10 | tail -c 8 | xxd -p; }
-          known=$(jq -r .plugins.updater.pubkey src-tauri/tauri.conf.json | key)
+          known=$(jq -j .plugins.updater.pubkey src-tauri/tauri.conf.json | key) # -j: no end of line, which Windows writes its own way
           for signature in $(find target -name "*.sig"); do [ "$(key < "$signature")" = "$known" ] || exit 1; done

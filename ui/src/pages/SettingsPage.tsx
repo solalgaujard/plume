@@ -4,8 +4,9 @@ import { permissionsGranted } from '../app/derived';
 import { deviceName } from '../components/Bits';
 import { ActionButton, Button } from '../components/Button';
 import { Segmented, Select, Switch } from '../components/Controls';
-import { PageScaffold, RuledSection, ScrollColumn, SettingRow, StepRow, ToggleRow } from '../components/Layout';
+import { PageScaffold, RuledSection, ScrollColumn, SettingRow, ToggleRow } from '../components/Layout';
 import { useI18n, type MessageKey } from '../i18n';
+import { usePermissionSteps } from './usePermissionSteps';
 
 /** Settings: permissions, dictation, what happens while speaking, and the inserted text. */
 export function SettingsPage() {
@@ -22,20 +23,7 @@ export function SettingsPage() {
     .map((code) => ({ value: code, label: code === 'auto' ? t('lang.auto') : names.of(code) ?? code }))
     .sort((a, b) => Number(b.value === 'auto') - Number(a.value === 'auto') || a.label.localeCompare(b.label, lang));
 
-  const permissions = (
-    <RuledSection title={t('set.permissions')}>
-      <StepRow done={!!status.permissions.microphone} title={t('home.step.mic')} detail={t('home.step.micDetail', { device })} button={t('common.allow')}
-        onAction={() => { void call('request_permission', { kind: 'microphone' }); void call('open_system_settings', { pane: 'microphone' }); }} />
-      {system.permissions.includes('accessibility') && (
-        <StepRow done={!!status.permissions.accessibility} title={t('home.step.ax')} detail={t('home.step.axDetail')} button={t('common.allow')}
-          onAction={() => { void call('request_permission', { kind: 'accessibility' }); void call('open_system_settings', { pane: 'accessibility' }); }} />
-      )}
-      {system.fnKeyFree === false && s.hotkey === 'fn' && (
-        <StepRow done={false} optional title={t('set.fnStep')} detail={t('set.fnStepDetail')} button={t('set.openKeyboard')}
-          onAction={() => void call('open_system_settings', { pane: 'keyboard' })} />
-      )}
-    </RuledSection>
-  );
+  const permissions = <RuledSection title={t('set.permissions')}>{usePermissionSteps()}</RuledSection>;
 
   return (
     <PageScaffold title={t('page.settings')}>

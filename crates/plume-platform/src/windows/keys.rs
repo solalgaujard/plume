@@ -22,7 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::{lock, Hotkey, InputEvent, InputHandler, Key, PlatformError};
+use plume_core::lock;
+
+use crate::{Hotkey, InputEvent, InputHandler, Key, PlatformError};
 
 /// Marks the key presses Plume sends itself, so that the hook ignores them ("DICT").
 const MARKER: usize = 0x4449_4354;

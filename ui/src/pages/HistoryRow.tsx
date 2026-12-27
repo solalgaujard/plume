@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useCallback, useState } from 'react';
 import type { HistoryEntry } from '../backend/contract';
 import { call } from '../app/store';
 import { ActionButton, Button, IconButton, LinkButton } from '../components/Button';
@@ -17,6 +17,17 @@ interface Props {
   hoverAtStart?: boolean;
   confirmedAtStart?: boolean;
   startEditing?: boolean;
+}
+
+/** The rows that are open. `toggle` keeps its identity: see `memo` below. */
+export function useExpanded(atStart: () => string[] = () => []) {
+  const [expanded, setExpanded] = useState(() => new Set(atStart()));
+  const toggle = useCallback((id: string, on: boolean) => setExpanded((s) => {
+    const n = new Set(s);
+    if (on) n.add(id); else n.delete(id);
+    return n;
+  }), []);
+  return { expanded, setExpanded, toggle };
 }
 
 /**

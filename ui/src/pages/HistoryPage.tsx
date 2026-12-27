@@ -1,4 +1,5 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { HistoryEntry } from '../backend/contract';
 import { call, onNavigate, removeLocally, useApp } from '../app/store';
 import { Button } from '../components/Button';
 import { SearchField } from '../components/Controls';
@@ -11,7 +12,13 @@ import { scenario } from '../dev/options';
 import { useI18n } from '../i18n';
 import * as F from '../lib/formats';
 import { days, filter, firstRows } from '../lib/history';
-import { HistoryRow } from './HistoryRow';
+import { HistoryRow, useExpanded } from './HistoryRow';
+
+/** Screenshots: a dictation long enough to be cut. */
+function aLongOne(items: HistoryEntry[]): string[] {
+  const one = items.find((e) => e.text.length > 250) ?? items[0];
+  return one ? [one.id] : [];
+}
 
 /** Dictations mounted when the page opens, and added each time the end of the list comes near. */
 const FIRST_ROWS = 40;
@@ -23,15 +30,8 @@ export function HistoryPage() {
   const platform = useApp((s) => s.system.platform);
   const [search, setSearch] = useState(scenario('recherche') ? 'pull request' : scenario('sans-resultat') ? 'zzzz' : '');
   const [cancelledOnly, setCancelledOnly] = useState(false);
-  const [expanded, setExpanded] = useState<Set<string>>(() => {
-    if (scenario('deplie') || scenario('copie') || scenario('edition')) {
-      const first = items.find((e) => e.text.length > 250) ?? items[0];
-      return new Set(first ? [first.id] : []);
-    }
-    return new Set();
-  });
-  const [editAtOpen, setEditAtOpen] = useState<string | null>(() =>
-    scenario('edition') ? (items.find((e) => e.text.length > 250) ?? items[0])?.id ?? null : null);
+  const { expanded, setExpanded, toggle } = useExpanded(() => (scenario('deplie') || scenario('copie') || scenario('edition') ? aLongOne(items) : []));
+  const [editAtOpen, setEditAtOpen] = useState<string | null>(() => (scenario('edition') ? aLongOne(items)[0] ?? null : null));
   const [confirmClear, setConfirmClear] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
 
@@ -85,13 +85,7 @@ export function HistoryPage() {
     setEditAtOpen(last.id);
   }), [items]);
 
-  // Stable identities: the rows are memoised, and these two must not make every one of them draw again.
-  const toggle = useCallback((id: string, on: boolean) => setExpanded((s) => {
-    const n = new Set(s);
-    if (on) n.add(id); else n.delete(id);
-    return n;
-  }), []);
-
+  // A stable identity: the rows are memoised, and this must not make every one of them draw again.
   const latest = useRef({ items, t });
   latest.current = { items, t };
   const remove = useCallback(async (id: string) => {

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use plume_core::lang::Lang;
 use plume_core::settings::{Settings, Style};
-use plume_core::{chunker, names, text_rules, unicode};
+use plume_core::{chunker, lock, names, text_rules, unicode};
 use plume_speech::{Hints, Word, SAMPLE_RATE};
 
 use crate::cleanup::{self, CleanOutcome, CleanRequest, LlmSource};
@@ -123,7 +123,7 @@ impl DictationSession {
     }
 
     fn buffer(&self) -> MutexGuard<'_, Buffer> {
-        self.buffer.lock().unwrap_or_else(|p| p.into_inner())
+        lock(&self.buffer)
     }
 
     /// Seconds of audio received so far.
@@ -232,17 +232,21 @@ impl DictationSession {
 
     /// Waits for the text of a dictation that was closed. `suffix`: of the recording kept.
     pub fn result(&self, suffix: &str) -> DictationResult {
-        let raws: Vec<Option<String>> = join(&self.transcription);
+        let raws: Option<Vec<Option<String>>> = join(&self.transcription);
         let closed = self.buffer().closed;
         let transcription_wait = closed.elapsed().as_secs_f64();
-        let cleans: Vec<CleanedChunk> = join(&self.cleaning);
+        let cleans: Option<Vec<CleanedChunk>> = join(&self.cleaning);
         let ai_wait = closed.elapsed().as_secs_f64() - transcription_wait;
         // Only now: a recording still open when Plume stops is transcribed at the next start.
         if let Some(writer) = self.buffer().writer.take() {
             writer.finish(suffix);
         }
 
+        let failed = raws.as_ref().is_none_or(|raws| raws.iter().any(Option::is_none));
+        let raws = raws.unwrap_or_default();
         let raw_parts: Vec<&str> = raws.iter().flatten().map(String::as_str).collect();
+        // Rules that broke leave the text as it was heard.
+        let cleans = cleans.unwrap_or_else(|| raw_parts.iter().map(|raw| (raw.to_string(), None)).collect());
         let text_parts: Vec<&str> = cleans.iter().map(|(text, _)| text.as_str()).collect();
         let outcomes: Vec<&CleanOutcome> = cleans.iter().filter_map(|(_, outcome)| outcome.as_ref()).collect();
         let problem = outcomes.iter().find(|outcome| !outcome.is_applied());
@@ -250,7 +254,7 @@ impl DictationSession {
             raw: text_rules::join_chunks(&raw_parts),
             text: if self.ctx.is_talk { text_rules::paragraphs(&text_parts) } else { text_rules::join_chunks(&text_parts) },
             seconds: self.duration(),
-            failed: raws.iter().any(Option::is_none),
+            failed,
             ai: problem.or(outcomes.first()).map(|outcome| outcome.note()),
             ai_problem: problem.is_some(),
             transcription_wait,
@@ -269,9 +273,9 @@ impl DictationSession {
     }
 }
 
-/// Waits for a worker and takes what it produced (nothing if it was already taken or if it panicked).
-fn join<T: Default>(slot: &Mutex<Option<JoinHandle<T>>>) -> T {
-    slot.lock().unwrap_or_else(|p| p.into_inner()).take().and_then(|handle| handle.join().ok()).unwrap_or_default()
+/// Waits for a worker and takes what it produced. `None`: it broke on the way.
+fn join<T>(slot: &Mutex<Option<JoinHandle<T>>>) -> Option<T> {
+    lock(slot).take()?.join().ok()
 }
 
 /// Transcription worker. Sends the words of each chunk to the clean-up worker, and gives back the texts as heard;
@@ -558,6 +562,34 @@ mod tests {
         let result = finish(&session);
         assert!(result.failed);
         assert_eq!(result.text, "");
+    }
+
+    #[test]
+    fn a_rule_that_breaks_leaves_the_text_as_it_was_heard() {
+        let mut heard = words("je passe chez", 1.0);
+        heard.extend(words("Ormozy demain.", 0.5));
+        let broken = Services { transcriber: Arc::new(Hears(heard)), llms: Arc::new(ScriptedSource(ScriptedLlm::new(vec![]))), is_ordinary: |_| panic!("broken") };
+        let session = DictationSession::new(context(|s| s.vocabulary = vec!["Hormozi".into()]), broken, None);
+        feed(&session, &speech(3, 0));
+        let result = finish(&session);
+        assert_eq!((result.text.as_str(), result.failed), ("je passe chez Ormozy demain.", false));
+    }
+
+    #[test]
+    fn a_transcription_that_breaks_is_a_failure_not_a_silence() {
+        struct Breaks;
+        impl Transcribe for Breaks {
+            fn transcribe(&self, _: &[f32], _: Hints) -> Result<Vec<Word>, EngineError> {
+                panic!("broken")
+            }
+
+            fn glimpse(&self, _: &[f32], _: Hints) -> Option<Vec<Word>> {
+                None
+            }
+        }
+        let session = start(Arc::new(Breaks), |_| {});
+        feed(&session, &speech(3, 0));
+        assert!(finish(&session).failed);
     }
 
     #[test]

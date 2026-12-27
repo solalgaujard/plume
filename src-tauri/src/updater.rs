@@ -4,11 +4,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use plume_core::lock;
 use tauri::async_runtime::block_on;
 use tauri::Manager;
 use tauri_plugin_updater::{Result, Update, UpdaterExt};
 
-use crate::state::{lock, Plume};
+use crate::state::Plume;
 
 /// Looks for a new version when a day has passed, and installs it when the moment is right.
 pub fn tick(plume: &Arc<Plume>) {
@@ -66,8 +67,7 @@ pub fn install(plume: &Arc<Plume>) {
         plume.emit_system();
         crate::tray::refresh(&plume.app);
         log::error!("the new version was not installed: {error}");
-        let text = plume.lang().pick("La nouvelle version n'a pas pu s'installer", "The new version could not be installed");
-        return plume.pill.flash(plume, text, true, 4.0);
+        return plume.alert("La nouvelle version n'a pas pu s'installer", "The new version could not be installed");
     }
     crate::close(plume);
     let mut env = plume.app.env();

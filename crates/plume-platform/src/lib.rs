@@ -22,13 +22,7 @@ use windows as imp;
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 compile_error!("Plume runs on macOS and Windows");
 
-use std::sync::{Mutex, MutexGuard};
-
 use plume_core::hotkey::{Hotkey, Key};
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// What the listener reports. Positions are in screen coordinates from the top-left corner of the main
 /// screen, in points on Mac, in physical pixels on Windows.

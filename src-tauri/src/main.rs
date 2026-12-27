@@ -21,12 +21,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use plume_core::log::{recent, FileLog};
 use plume_core::settings::Appearance;
+use plume_core::lock;
 use plume_platform::{InputListener, Permission, PermissionKind, PlatformError};
 use tauri::{AppHandle, DragDropEvent, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use controller::{Msg, Source};
 use paths::Paths;
-use state::{lock, plume, Plume};
+use state::{plume, Plume};
 
 /// Plume starts with the session: the window stays closed.
 const HIDDEN_FLAG: &str = "--hidden";
@@ -101,11 +102,10 @@ fn listen(plume: Arc<Plume>) {
                     if !std::mem::replace(&mut asked, true) {
                         log::warn!("the system does not allow listening to the keyboard yet");
                         plume_platform::request_permission(PermissionKind::Accessibility);
-                        let text = plume.lang().pick(
+                        plume.alert(
                             "Autorise Plume dans Réglages Système > Confidentialité et sécurité > Accessibilité",
                             "Allow Plume in System Settings > Privacy & Security > Accessibility",
                         );
-                        plume.pill.flash(&plume, text, true, 12.0);
                     }
                     std::thread::sleep(Duration::from_secs(2));
                 }

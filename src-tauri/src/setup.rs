@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use plume_core::Lang;
+use plume_core::lock;
 use plume_engine::models::Model;
 use serde::Serialize;
 
-use crate::state::{lock, Plume};
+use crate::state::Plume;
 
 /// Where the speech model stands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -32,25 +33,26 @@ impl Readiness {
 /// Seconds before each new attempt at a download that failed; the last one repeats.
 const RETRIES: [u64; 4] = [20, 60, 120, 300];
 
-/// Makes the model of the spoken language the one in use, downloading it if needed. Runs on its own thread; called
-/// again when the language changes, the newer call takes over.
+/// Makes the model of the spoken language the one in use: at once when it is here, otherwise once a thread has downloaded
+/// it. Called again when the language changes, the newer call takes over.
 pub fn prepare(plume: &Arc<Plume>) {
     if !plume_engine::is_supported() {
         let message = plume.lang().pick("Le processeur de cet ordinateur est trop ancien pour Plume (il lui faut AVX2).", "The processor of this computer is too old for Plume (it needs AVX2).");
         return set(plume, Readiness::Failed { message: message.into() });
     }
     let run = plume.preparations.fetch_add(1, Ordering::SeqCst) + 1;
+    let model = Model::for_language(&plume.settings().language);
+    let here = plume.models.installed(model);
+    if here.is_none() {
+        set(plume, Readiness::Downloading { percent: 0 });
+    }
+    // Until a download ends, dictation goes on with the other model if it is here.
+    if let Some(files) = here.or_else(|| Model::ALL.into_iter().find_map(|other| plume.models.installed(other))) {
+        plume.transcriber.use_model(files);
+    }
     let plume = plume.clone();
     std::thread::spawn(move || {
         let superseded = || plume.preparations.load(Ordering::SeqCst) != run;
-        let model = Model::for_language(&plume.settings().language);
-        if plume.models.installed(model).is_none() {
-            // Until the download ends, dictation goes on with the other model if it is here.
-            if let Some(other) = Model::ALL.into_iter().find_map(|m| plume.models.installed(m)) {
-                plume.transcriber.use_model(other);
-            }
-            set(&plume, Readiness::Downloading { percent: 0 });
-        }
         for attempt in 0.. {
             let progress = |done: f64| set(&plume, Readiness::Downloading { percent: (done * 100.0) as u8 });
             match plume.models.ensure(model.files(), progress) {

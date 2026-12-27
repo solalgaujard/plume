@@ -9,6 +9,7 @@ use plume_core::history::HistoryEntry;
 use plume_core::log::{clock, recent, Entry};
 use plume_core::settings::{Settings, Style};
 use plume_core::learner;
+use plume_core::lock;
 use plume_engine::cleanup::CleanOutcome;
 use plume_engine::models::Model;
 use plume_engine::session::{self, DictationContext};
@@ -23,7 +24,7 @@ use uuid::Uuid;
 use crate::controller::{self, Msg, Source};
 use crate::glass::{self, PillShape};
 use crate::pill::Zone;
-use crate::state::{keycaps, lock, plume, Plume};
+use crate::state::{keycaps, plume, Plume};
 
 type Reply<T = ()> = Result<T, String>;
 

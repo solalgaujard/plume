@@ -8,11 +8,12 @@ use chrono::Utc;
 use plume_core::history::HistoryEntry;
 use plume_core::review::{self, Proposals, Status};
 use plume_core::settings::{Settings, WordFix};
+use plume_core::lock;
 use plume_engine::llm::{self, ClaudeCodeLlm, Llm};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::state::{lock, Plume};
+use crate::state::Plume;
 
 /// Dictations given to the model, and characters of each.
 const SAMPLE: usize = 80;
@@ -67,7 +68,7 @@ fn review(plume: &Arc<Plume>) -> Result<String, String> {
         state.items.truncate(300);
     }
     if applied > 0 {
-        plume.pill.flash(plume, lang.pick(&format!("Revue du jour : {applied} appris"), &format!("Daily review: {applied} learned")), false, 2.6);
+        plume.say(&format!("Revue du jour : {applied} appris"), &format!("Daily review: {applied} learned"));
     }
     if applied + proposed == 0 {
         return Ok(lang.pick("Rien de nouveau à apprendre.", "Nothing new to learn.").into());

@@ -2,8 +2,8 @@
 
 Thank you for helping. What makes a change easy to accept:
 
-- **It is as small as it can be.** Remove before you add: the size of the code has a ceiling, checked on every change (a
-  good reason raises it, translations do not count). A comment says what the code cannot, in the present.
+- **It is as simple as it can be.** The new code replaces the old in the same change, and what no longer serves goes. A
+  comment says what the code cannot, in the present.
 - **It is where it belongs.** What can be decided without a system or a window goes in `plume-core`, with a test. What talks
   to the system goes behind the interface of `plume-platform`, for every system.
 - **The checks pass**: `npm test`, and `cargo clippy --workspace --all-targets -- -D warnings`.

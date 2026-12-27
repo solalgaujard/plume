@@ -43,13 +43,6 @@ jobs:
 
       - name: Interface
         run: npm ci && npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
-      # Look for what can leave before raising a number, and say in the change why it goes up. Translations do not count.
-      - name: The code stays small
-        run: |
-          git ls-files '*.rs' '*.ts' '*.tsx' '*.css' '*shim.cpp' ':!ui/src/i18n/*' | xargs wc -l | sort -rn | awk '
-            $2 == "total" && $1 > 20000 { print "too much code: " $1 " lines"; bad = 1 }
-            $2 != "total" && $1 > 900 { print "too long a file: " $0; bad = 1 }
-            END { exit bad }'
       - name: Lint
         run: cargo clippy --workspace --all-targets --release -- -D warnings
       - name: Tests

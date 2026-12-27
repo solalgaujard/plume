@@ -4,6 +4,7 @@
 //! keeps the time. Another writes the texts, one after the other, in the order they were spoken.
 
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,6 +18,7 @@ use plume_core::history::HistoryEntry;
 use plume_core::hotkey::{Action, Event};
 use plume_core::settings::{Engine, Settings, Style};
 use plume_core::text_rules;
+use plume_core::lock;
 use plume_engine::audio::{self, Recorder};
 use plume_engine::cleanup;
 use plume_engine::session::{DictationContext, DictationResult, DictationSession, Services};
@@ -26,7 +28,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::pill::{Phase, PillAction};
-use crate::state::{lock, Activity, Plume, Timing};
+use crate::state::{Activity, Plume, Timing};
 
 /// The pill and the start sound wait this long: a key that is only brushed shows nothing.
 const SHOWN_AFTER: Duration = Duration::from_millis(180);
@@ -109,7 +111,10 @@ pub fn run(plume: Arc<Plume>, messages: Receiver<Msg>) {
         let plume = plume.clone();
         std::thread::spawn(move || {
             for delivery in deliveries {
-                deliver(&plume, &delivery);
+                // Whatever happens to one text, the next ones are written.
+                if catch_unwind(AssertUnwindSafe(|| deliver(&plume, &delivery))).is_err() {
+                    plume.alert("Cette dictée n'a pas pu être écrite : menu de Plume > Retranscrire", "This dictation could not be written: Plume menu > Transcribe again");
+                }
                 plume.send(Msg::Written(delivery.text));
             }
         });
@@ -181,8 +186,7 @@ impl Controller {
                 self.finish(unplugged);
             } else if dictation.started.elapsed() >= ROUND && !dictation.session.has_sound() {
                 // Better now than after five minutes of speech.
-                let text = self.plume.lang().pick("Le micro est muet : Plume n'entend rien", "The microphone is muted: Plume hears nothing");
-                self.plume.pill.flash(&self.plume, text, true, 2.5);
+                self.plume.alert("Le micro est muet : Plume n'entend rien", "The microphone is muted: Plume hears nothing");
             }
             return;
         }
@@ -249,28 +253,27 @@ impl Controller {
             return;
         }
         crate::learner::stop();
-        match self.open(command, hands_free, pressed) {
-            Ok(dictation) => self.dictation = Some(dictation),
-            Err(why) => {
-                lock(&self.plume.keys).reset();
-                self.plume.pill.flash(&self.plume, &why, true, 2.4);
-            }
+        self.dictation = self.open(command, hands_free, pressed);
+        if self.dictation.is_none() {
+            lock(&self.plume.keys).reset();
         }
     }
 
-    /// Starts to listen, or says why it cannot.
-    fn open(&mut self, command: bool, hands_free: bool, pressed: Instant) -> Result<Dictation, String> {
+    /// Starts to listen, or tells the person why it cannot.
+    fn open(&mut self, command: bool, hands_free: bool, pressed: Instant) -> Option<Dictation> {
         let plume = self.plume.clone();
-        let lang = plume.lang();
         let permission = plume_platform::permission(PermissionKind::Microphone);
         if permission != Permission::Granted {
             if permission == Permission::Undetermined {
                 plume_platform::request_permission(PermissionKind::Microphone);
             }
-            return Err(lang.pick("Micro non autorisé : Réglages > Confidentialité", "Microphone not allowed: Settings > Privacy").into());
+            plume.alert("Micro non autorisé : Réglages > Confidentialité", "Microphone not allowed: Settings > Privacy");
+            return None;
         }
         if !plume.transcriber.has_model() {
-            return Err(lock(&plume.readiness).text(lang));
+            let why = lock(&plume.readiness).text(plume.lang());
+            plume.pill.flash(&plume, &why, true);
+            return None;
         }
         let settings = plume.settings();
         // The microphone before anything else: what is said while it opens is lost. `PLUME_FEED_WAV`: a file takes its
@@ -291,7 +294,8 @@ impl Controller {
         if let Err(error) = recorder.deliver(move |samples| heard.append(&samples), move |level| shown.pill.push_level(&shown, level)) {
             log::error!("microphone unavailable: {error}");
             session.cancel();
-            return Err(lang.pick("Micro indisponible", "Microphone unavailable").into());
+            plume.alert("Micro indisponible", "Microphone unavailable");
+            return None;
         }
         log::info!(
             "dictation {sid} started in {} (style {style:?}, command {command}, hands-free {hands_free}), microphone open after {} ms",
@@ -305,7 +309,7 @@ impl Controller {
         }
         crate::pill::place(&plume.app);
         let _ = plume.app.run_on_main_thread(plume_platform::read_keyboard_layout);
-        Ok(Dictation { session, recorder, hands_free, shown: false, heard: 0.0, started: Instant::now(), since: Utc::now().timestamp_millis() })
+        Some(Dictation { session, recorder, hands_free, shown: false, heard: 0.0, started: Instant::now(), since: Utc::now().timestamp_millis() })
     }
 
     /// Takes the dictation being spoken, its microphone closed, with the seconds of sound it lost.
@@ -324,7 +328,7 @@ impl Controller {
             session.cancel();
             log::info!("dictation {sid} dropped: {seconds:.2}s of sound in {:.2}s", started.elapsed().as_secs_f64());
             if started.elapsed() > Duration::from_secs(1) {
-                plume.pill.flash(plume, plume.lang().pick("Le micro n'a envoyé aucun son", "The microphone sent no sound"), true, 2.4);
+                plume.alert("Le micro n'a envoyé aucun son", "The microphone sent no sound");
             }
             return;
         }
@@ -368,11 +372,11 @@ impl Controller {
     }
 
     fn transcribe(&mut self, path: PathBuf, source: Source) {
-        let (plume, lang) = (self.plume.clone(), self.plume.lang());
+        let plume = self.plume.clone();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         // A talk takes a while: the pill stays free for dictations.
         let text = if source == Source::File {
-            plume.pill.flash(&plume, lang.pick(&format!("Transcription de {name}…"), &format!("Transcribing {name}…")), false, 4.0);
+            plume.say(&format!("Transcription de {name}…"), &format!("Transcribing {name}…"));
             None
         } else {
             Some(self.expect(false))
@@ -390,29 +394,29 @@ impl Controller {
             session.append(&samples);
             session.close();
             let result = session.result("");
-            let (message, is_error, seconds) = if samples.is_empty() {
-                (lang.pick("Ce fichier n'a pas pu être lu", "This file could not be read").to_string(), true, 3.0)
-            } else if result.text.is_empty() {
-                let (french, english) = if result.failed { ("Transcription ratée", "Transcription failed") } else { ("Rien entendu", "Nothing heard") };
-                (lang.pick(french, english).to_string(), result.failed, 3.0)
-            } else {
+            if !result.text.is_empty() {
                 plume.add_to_history(entry(&session.ctx, &result, HistoryEntry::RETRANSCRIPTION));
                 if source == Source::File {
                     plume.emit("navigate", json!({ "page": "history" }));
                 }
-                if result.failed {
-                    (lang.pick("Un passage n'a pas pu être transcrit, le reste est dans l'historique", "A passage could not be transcribed, the rest is in the history").to_string(), true, 6.0)
-                } else if source == Source::Interrupted {
-                    let shortcut = paste_last_shortcut();
-                    (lang.pick(&format!("Dictée interrompue retrouvée : {shortcut} pour la coller"), &format!("Interrupted dictation recovered: {shortcut} to paste it")).to_string(), false, 8.0)
-                } else {
-                    plume_platform::copy_to_clipboard(&result.text);
-                    let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
-                    (lang.pick(&format!("Texte copié : {paste} pour coller"), &format!("Text copied: {paste} to paste")).to_string(), false, 5.0)
-                }
-            };
+            }
+            if samples.is_empty() {
+                plume.alert("Ce fichier n'a pas pu être lu", "This file could not be read");
+            } else if result.failed && result.text.is_empty() {
+                plume.alert("Transcription ratée", "Transcription failed");
+            } else if result.failed {
+                plume.alert("Un passage n'a pas pu être transcrit, le reste est dans l'historique", "A passage could not be transcribed, the rest is in the history");
+            } else if result.text.is_empty() {
+                plume.say("Rien entendu", "Nothing heard");
+            } else if source == Source::Interrupted {
+                let shortcut = paste_last_shortcut();
+                plume.say(&format!("Dictée interrompue retrouvée : {shortcut} pour la coller"), &format!("Interrupted dictation recovered: {shortcut} to paste it"));
+            } else {
+                plume_platform::copy_to_clipboard(&result.text);
+                let paste = if cfg!(target_os = "macos") { "Cmd+V" } else { "Ctrl+V" };
+                plume.say(&format!("Texte copié : {paste} pour coller"), &format!("Text copied: {paste} to paste"));
+            }
             plume.reading.fetch_sub(1, Ordering::Relaxed);
-            plume.pill.flash(&plume, &message, is_error, seconds);
             if let Some(text) = text {
                 plume.send(Msg::Written(text));
             }
@@ -508,8 +512,7 @@ fn keep_cancelled(plume: &Arc<Plume>, ctx: &DictationContext, result: &Dictation
     }
     plume.add_to_history(entry(ctx, result, HistoryEntry::CANCELLED));
     let shortcut = paste_last_shortcut();
-    let text = format!("Dictée annulée, gardée dans l'historique : {shortcut} pour la coller");
-    plume.pill.flash(plume, plume.lang().pick(&text, &format!("Dictation cancelled, kept in the history: {shortcut} to paste it")), false, 3.5);
+    plume.say(&format!("Dictée annulée, gardée dans l'historique : {shortcut} pour la coller"), &format!("Dictation cancelled, kept in the history: {shortcut} to paste it"));
 }
 
 /// Writes the last dictation again.
@@ -537,13 +540,12 @@ fn insert(plume: &Arc<Plume>, text: &str) {
     let plume = plume.clone();
     plume_platform::insert_text(&format!("{space}{text}"), settings.keep_clipboard, move |copied| {
         log::warn!("the text was not taken (in the clipboard: {copied})");
-        let shortcut = paste_last_shortcut();
-        let message = if copied {
-            plume.lang().pick("Aucun champ où écrire : le texte est copié, Cmd+V pour le coller", "Nowhere to write: the text is copied, Cmd+V to paste it").to_string()
+        if copied {
+            plume.alert("Aucun champ où écrire : le texte est copié, Cmd+V pour le coller", "Nowhere to write: the text is copied, Cmd+V to paste it");
         } else {
-            plume.lang().pick(&format!("Le texte n'a pas pu être collé : {shortcut} pour réessayer"), &format!("The text could not be pasted: {shortcut} to try again")).to_string()
-        };
-        plume.pill.flash(&plume, &message, true, 5.0);
+            let shortcut = paste_last_shortcut();
+            plume.alert(&format!("Le texte n'a pas pu être collé : {shortcut} pour réessayer"), &format!("The text could not be pasted: {shortcut} to try again"));
+        }
     });
 }
 
@@ -551,14 +553,12 @@ fn insert(plume: &Arc<Plume>, text: &str) {
 fn deliver(plume: &Arc<Plume>, Delivery { session, text, stopped, lost, unplugged }: &Delivery) {
     let mut result = session.result("");
     let (ctx, sid, settings, lang) = (&session.ctx, &session.ctx.sid, &session.ctx.settings, plume.lang());
+    if result.text.is_empty() && result.failed {
+        log::error!("dictation {sid} without a text: its audio is kept");
+        return plume.alert("Transcription ratée, audio gardé : menu de Plume > Retranscrire", "Transcription failed, audio kept: Plume menu > Transcribe again");
+    }
     if result.text.is_empty() {
-        let (message, is_error, seconds) = if result.failed {
-            log::error!("dictation {sid} without a text: its audio is kept");
-            (lang.pick("Transcription ratée, audio gardé : menu de Plume > Retranscrire", "Transcription failed, audio kept: Plume menu > Transcribe again"), true, 4.0)
-        } else {
-            (lang.pick("Rien entendu", "Nothing heard"), false, 1.4)
-        };
-        return plume.pill.flash(plume, message, is_error, seconds);
+        return plume.say("Rien entendu", "Nothing heard");
     }
     if text.given_up.load(Ordering::Relaxed) {
         return keep_cancelled(plume, ctx, &result);
@@ -572,7 +572,8 @@ fn deliver(plume: &Arc<Plume>, Delivery { session, text, stopped, lost, unplugge
             Ok(written) => result.text = written,
             Err(error) => {
                 log::error!("dictation {sid}: command mode failed: {error}");
-                return plume.pill.flash(plume, &format!("{} {}", lang.pick("Mode commande :", "Command mode:"), error.message(lang)), true, 3.5);
+                let why = error.message(lang);
+                return plume.alert(&format!("Mode commande : {why}"), &format!("Command mode: {why}"));
             }
         }
         command_seconds = asked.elapsed().as_secs_f64();
@@ -587,16 +588,13 @@ fn deliver(plume: &Arc<Plume>, Delivery { session, text, stopped, lost, unplugge
         crate::learner::watch(plume, &result.text);
     }
     if result.failed {
-        let message = lang.pick("Un passage n'a pas pu être transcrit : menu de Plume > Retranscrire", "A passage could not be transcribed: Plume menu > Transcribe again");
-        plume.pill.flash(plume, message, true, 5.0);
+        plume.alert("Un passage n'a pas pu être transcrit : menu de Plume > Retranscrire", "A passage could not be transcribed: Plume menu > Transcribe again");
     } else if *unplugged {
-        plume.pill.flash(plume, lang.pick("Le micro s'est arrêté : le texte s'arrête là", "The microphone stopped: the text ends there"), true, 5.0);
+        plume.alert("Le micro s'est arrêté : le texte s'arrête là", "The microphone stopped: the text ends there");
     } else if *lost > 1.0 {
-        let message = format!("Le micro a sauté {lost:.0} s : relis le texte");
-        plume.pill.flash(plume, lang.pick(&message, &format!("The microphone skipped {lost:.0} s: check the text")), true, 4.0);
+        plume.alert(&format!("Le micro a sauté {lost:.0} s : relis le texte"), &format!("The microphone skipped {lost:.0} s: check the text"));
     } else if result.ai_problem && settings.polish(ctx.style) {
-        let message = lang.pick("IA écartée : texte collé tel que dicté (détail dans l'historique)", "AI set aside: text pasted as dictated (details in the history)");
-        plume.pill.flash(plume, message, true, 3.0);
+        plume.alert("IA écartée : texte collé tel que dicté (détail dans l'historique)", "AI set aside: text pasted as dictated (details in the history)");
     }
     let engine = match (text.command, &result.ai) {
         (true, _) => settings.polish_engine,

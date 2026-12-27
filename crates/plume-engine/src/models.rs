@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use plume_core::lang::is_european;
 use plume_core::settings::AUTO;
+use plume_core::lock;
 use sha2::{Digest, Sha256};
 
 use crate::transcriber::ModelFiles;
@@ -142,7 +143,7 @@ impl ModelStore {
 
     /// Downloads the missing files; `progress` receives 0…1 over the whole set.
     pub fn ensure(&self, files: &[ModelFile], mut progress: impl FnMut(f64)) -> Result<(), EngineError> {
-        let _one_at_a_time = self.busy.lock().unwrap_or_else(|p| p.into_inner());
+        let _one_at_a_time = lock(&self.busy);
         let todo = self.missing(files);
         if todo.is_empty() {
             return Ok(());

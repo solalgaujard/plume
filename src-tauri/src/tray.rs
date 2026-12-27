@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, Utc};
 use plume_core::history::{HistoryEntry, Kind};
-use plume_core::{unicode, Lang};
+use plume_core::{lock, unicode, Lang};
 use serde_json::json;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
@@ -13,7 +13,7 @@ use tauri::{include_image, AppHandle, Emitter, Wry};
 use uuid::Uuid;
 
 use crate::controller::{self, Msg, Source};
-use crate::state::{lock, plume, Activity};
+use crate::state::{plume, Activity};
 
 const ID: &str = "plume";
 /// A Mac colours the icon itself. The taskbar of Windows is dark: the icon is white there.
@@ -140,7 +140,7 @@ fn chosen(app: &AppHandle, id: &str) {
             let text = id.parse::<Uuid>().ok().and_then(|id| lock(&plume.history).find(id).map(|entry| entry.text.clone()));
             if let Some(text) = text {
                 plume_platform::copy_to_clipboard(&text);
-                plume.pill.flash(&plume, plume.lang().pick("Copié", "Copied"), false, 1.4);
+                plume.say("Copié", "Copied");
             }
         }
         ("again", name) => plume.send(Msg::Transcribe(plume.recordings.dir().join(name), Source::Recording)),

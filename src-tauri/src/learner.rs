@@ -80,6 +80,7 @@ fn learn(plume: &Arc<Plume>, from: &str, to: &str) {
     let learned = plume.change_settings(|settings| settings.learn(&fixes, "retouche", &plume_platform::is_ordinary_word));
     log::info!("edit seen: {} corrections, {} new", fixes.len(), learned.len());
     if !learned.is_empty() {
-        plume.pill.flash(plume, &format!("{} {}", plume.lang().pick("Appris :", "Learned:"), learned.join(", ")), false, 2.2);
+        let learned = learned.join(", ");
+        plume.say(&format!("Appris : {learned}"), &format!("Learned: {learned}"));
     }
 }

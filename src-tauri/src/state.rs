@@ -3,13 +3,13 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 use plume_core::history::{History, HistoryEntry};
 use plume_core::hotkey::{Hotkey, HotkeyMachine};
 use plume_core::settings::{Engine, Settings, SettingsStore, AUTO};
-use plume_core::{review, Lang};
+use plume_core::{lock, review, Lang};
 use plume_engine::cleanup::LlmSource;
 use plume_engine::llm::{self, ClaudeApiLlm, ClaudeCodeLlm, Llm, LocalLlm};
 use plume_engine::models::{Model, ModelStore, OTHER_LANGUAGES};
@@ -79,10 +79,6 @@ pub struct Plume {
     /// Of the last dictations, most recent first.
     pub timings: Mutex<VecDeque<Timing>>,
     pub pill: Pill,
-}
-
-pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// The shared state, from any handle of the app.

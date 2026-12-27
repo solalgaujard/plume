@@ -4,9 +4,10 @@
 //! So it is loaded when a dictation starts, while the person speaks, and freed a few minutes after the last one.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
+use plume_core::lock;
 use plume_speech::{Failure, Hints, Speech, Word, SAMPLE_RATE};
 
 use crate::EngineError;
@@ -43,14 +44,19 @@ impl Model for Speech {
 
 type Loader = Box<dyn Fn(&ModelFiles, bool) -> Result<Box<dyn Model>, Failure> + Send + Sync>;
 
-/// A model in memory, and when it was last used.
-type Loaded = Option<(Box<dyn Model>, Instant)>;
+/// A model in memory.
+struct Loaded {
+    model: Box<dyn Model>,
+    files: ModelFiles,
+    used: Instant,
+}
 
 pub struct Transcriber {
     load: Loader,
+    /// The model to use.
     files: Mutex<Option<ModelFiles>>,
     /// Held during a computation: there is one at a time.
-    loaded: Mutex<Loaded>,
+    loaded: Mutex<Option<Loaded>>,
     /// Seconds the last computation took, for one second of audio.
     pace: Mutex<f64>,
 }
@@ -63,21 +69,14 @@ impl Default for Transcriber {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 impl Transcriber {
     fn with(load: Loader) -> Transcriber {
         Transcriber { load, files: Mutex::default(), loaded: Mutex::default(), pace: Mutex::default() }
     }
 
-    /// Chooses the model of the next dictations.
+    /// Chooses the model of the next computations. Never waits for the one in progress.
     pub fn use_model(&self, files: ModelFiles) {
-        let before = lock(&self.files).replace(files.clone());
-        if before != Some(files) {
-            self.unload();
-        }
+        *lock(&self.files) = Some(files);
     }
 
     pub fn has_model(&self) -> bool {
@@ -113,33 +112,31 @@ impl Transcriber {
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => return,
         };
-        if loaded.as_ref().is_some_and(|(_, used)| used.elapsed() >= idle) {
+        if loaded.as_ref().is_some_and(|loaded| loaded.used.elapsed() >= idle) {
             *loaded = None;
             log::info!("speech model freed");
         }
     }
 
-    fn unload(&self) {
-        *lock(&self.loaded) = None;
-    }
-
     /// Frees the model for good: whisper.cpp wants it done before the program ends.
     pub fn close(&self) {
         *lock(&self.files) = None;
-        self.unload();
+        *lock(&self.loaded) = None;
     }
 
-    fn model<'a>(&self, loaded: &'a mut Loaded, gpu: bool) -> Result<&'a mut Box<dyn Model>, Failure> {
-        if loaded.is_none() {
-            let files = lock(&self.files).clone().ok_or_else(|| Failure("no speech model on this machine yet".into()))?;
+    /// The model to use, loaded if it is not the one in memory.
+    fn model<'a>(&self, slot: &'a mut Option<Loaded>, gpu: bool) -> Result<&'a mut dyn Model, Failure> {
+        let files = lock(&self.files).clone().ok_or_else(|| Failure("no speech model on this machine yet".into()))?;
+        if slot.as_ref().is_none_or(|loaded| loaded.files != files) {
+            *slot = None; // never two in memory
             let started = Instant::now();
             let model = (self.load)(&files, gpu)?;
             log::info!("speech model loaded in {:.2}s", started.elapsed().as_secs_f64());
-            *loaded = Some((model, Instant::now()));
+            *slot = Some(Loaded { model, files, used: started });
         }
-        let (model, used) = loaded.as_mut().expect("just loaded");
-        *used = Instant::now();
-        Ok(model)
+        let loaded = slot.as_mut().expect("just loaded");
+        loaded.used = Instant::now();
+        Ok(loaded.model.as_mut())
     }
 }
 
@@ -161,16 +158,16 @@ impl Transcribe for Transcriber {
     fn glimpse(&self, samples: &[f32], hints: Hints) -> Option<Vec<Word>> {
         // The end of the dictation waits for the end of a glimpse.
         const LONGEST: f64 = 0.25;
-        let mut loaded = self.loaded.try_lock().ok()?;
-        let (model, used) = loaded.as_mut()?;
+        let mut slot = self.loaded.try_lock().ok()?;
+        let loaded = slot.as_mut()?;
         let audio = with_margins(samples);
         if *lock(&self.pace) * audio.len() as f64 / SAMPLE_RATE as f64 > LONGEST {
             return None;
         }
-        *used = Instant::now();
-        let heard = self.run(model.as_mut(), &audio, hints);
+        loaded.used = Instant::now();
+        let heard = self.run(loaded.model.as_mut(), &audio, hints);
         if heard.is_err() {
-            *loaded = None;
+            *slot = None;
         }
         heard.ok()
     }
@@ -182,7 +179,7 @@ impl Transcribe for Transcriber {
         // A graphics card busy with something else can refuse a computation, and the model is then lost with it. A
         // new one is loaded and the piece is done again, the last time on the processor.
         for gpu in [true, true, false] {
-            match self.model(&mut loaded, gpu).and_then(|model| self.run(model.as_mut(), &audio, hints)) {
+            match self.model(&mut loaded, gpu).and_then(|model| self.run(model, &audio, hints)) {
                 Ok(words) => {
                     if !gpu {
                         *loaded = None; // the next dictation gives the graphics card another chance

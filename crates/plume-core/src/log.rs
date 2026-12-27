@@ -60,7 +60,7 @@ impl Log for FileLog {
             at: format!("{file}:{}", record.line().unwrap_or_default()),
         };
         let line = serde_json::to_string(&entry).unwrap_or_default() + "\n";
-        let _writing = self.writing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _writing = crate::lock(&self.writing);
         let path = self.dir.join(FILE);
         if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_SIZE) {
             let _ = fs::rename(&path, self.dir.join(OLDER));

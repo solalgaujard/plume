@@ -159,114 +159,60 @@ fn sound(text: &str) -> Vec<Sound> {
     out
 }
 
+/// What a spelling sounds like wherever it stands, the longest first. The other letters sound like themselves.
+const SPELLINGS: &[(&str, &[Sound])] = {
+    use Sound::{Consonant as C, Vowel as V};
+    &[
+        ("eau", &[V('o')]), ("au", &[V('o')]), ("ou", &[V('w')]), ("oo", &[V('w')]), ("oi", &[V('w'), V('a')]),
+        ("ai", &[V('é')]), ("ei", &[V('é')]), ("ay", &[V('é')]), ("ey", &[V('é')]), ("y", &[V('i')]),
+        ("tch", &[C('ʃ')]), ("sch", &[C('ʃ')]), ("ch", &[C('ʃ')]), ("sh", &[C('ʃ')]), ("ph", &[C('f')]), ("dg", &[C('ʒ')]), ("dj", &[C('ʒ')]), ("j", &[C('ʒ')]),
+        ("ck", &[C('k')]), ("cc", &[C('k')]), ("c", &[C('k')]), ("qu", &[C('k')]), ("q", &[C('k')]), ("ç", &[C('s')]), ("x", &[C('k'), C('s')]), ("h", &[]),
+    ]
+};
+
 fn sound_word(word: &str, out: &mut Vec<Sound>) {
     use Sound::{Consonant as C, Vowel as V};
     // An accent on an "e" says how it sounds; the others say nothing here.
-    let letters: Vec<char> = word
-        .to_lowercase()
-        .chars()
-        .flat_map(|c| match c {
-            'é' | 'è' | 'ê' | 'ë' => vec!['é'],
-            'ç' => vec!['ç'],
-            'œ' => vec!['e'],
-            other => u::fold_diacritics(&other.to_string()).chars().collect(),
-        })
-        .collect();
-    let is_vowel = |c: Option<&char>| c.is_some_and(|c| "aeiouyé".contains(*c));
-    let soft = |c: Option<&char>| c.is_some_and(|c| "eiyé".contains(*c));
-    let mut i = 0;
-    while i < letters.len() {
-        let rest: String = letters[i..].iter().take(4).collect();
-        let at = |n: usize| letters.get(i + n);
-        let before = i.checked_sub(1).and_then(|p| letters.get(p));
-        let starts = |s: &str| rest.starts_with(s);
-        let ends = |s: &str| rest == s;
+    let plain = |c: char| match c {
+        'é' | 'è' | 'ê' | 'ë' => "é".into(),
+        'ç' => "ç".into(),
+        'œ' => "e".into(),
+        other => u::fold_diacritics(&other.to_string()),
+    };
+    let word: String = word.to_lowercase().chars().map(plain).collect();
+    let is_vowel = |c: Option<char>| c.is_some_and(|c| "aeiouyé".contains(c));
+    let is_soft = |c: Option<char>| c.is_some_and(|c| "eiyé".contains(c));
+    let is_n = |c: Option<char>| c.is_some_and(|c| "nm".contains(c));
+    let mut rest = word.as_str();
+    let (mut before, mut place) = (None, 0);
+    while let Some(letter) = rest.chars().next() {
+        let at = |n: usize| rest.chars().nth(n);
         // A vowel, then n or m, then anything but a vowel or another n or m: one nasal sound.
-        let nasal = |vowels: usize| at(vowels).is_some_and(|c| "nm".contains(*c)) && !is_vowel(at(vowels + 1)) && !at(vowels + 1).is_some_and(|c| "nm".contains(*c));
-        let (sounds, taken): (&[Sound], usize) = if (starts("ai") || starts("ei")) && nasal(2) {
-            (&[V('ĩ')], 3)
-        } else if (starts("i") || starts("y") || starts("u")) && nasal(1) && !starts("um") {
-            (&[V('ĩ')], 2)
-        } else if (starts("a") || starts("e")) && nasal(1) {
-            (&[V('ã')], 2)
-        } else if starts("o") && nasal(1) {
-            (&[V('õ')], 2)
-        } else if starts("eau") {
-            (&[V('o')], 3)
-        } else if starts("au") {
-            (&[V('o')], 2)
-        } else if starts("ou") || starts("oo") {
-            (&[V('w')], 2)
-        } else if starts("oi") {
-            (&[V('w'), V('a')], 2)
-        } else if ["ai", "ei", "ay", "ey"].into_iter().any(starts) || (i > 0 && ["er", "et", "ez", "ee"].into_iter().any(ends)) {
-            (&[V('é')], 2)
-        } else if i > 1 && (ends("e") || ends("es")) {
-            (&[], 2)
-        } else if starts("tch") || starts("sch") {
-            (&[C('ʃ')], 3)
-        } else if starts("ch") || starts("sh") {
-            (&[C('ʃ')], 2)
-        } else if starts("ph") {
-            (&[C('f')], 2)
-        } else if starts("ck") || starts("qu") || starts("cc") {
-            (&[C('k')], 2)
-        } else if starts("dg") || starts("dj") {
-            (&[C('ʒ')], 2)
-        } else if starts("gu") && soft(at(2)) {
-            (&[C('g')], 2)
-        } else if starts("sc") && soft(at(2)) {
-            (&[C('s')], 2)
-        } else if i > 1 && letters.len() - i == 1 && "stdxzp".contains(letters[i]) {
-            (&[], 1)
-        } else {
-            (
-                match letters[i] {
-                    'h' => &[],
-                    'é' => &[V('é')],
-                    'e' => &[V('e')],
-                    'a' => &[V('a')],
-                    'i' | 'y' => &[V('i')],
-                    'o' => &[V('o')],
-                    'u' => &[V('u')],
-                    'c' if soft(at(1)) => &[C('s')],
-                    'c' | 'k' | 'q' => &[C('k')],
-                    'ç' => &[C('s')],
-                    's' if is_vowel(before) && is_vowel(at(1)) => &[C('z')],
-                    's' => &[C('s')],
-                    'x' => &[C('k'), C('s')],
-                    'g' if soft(at(1)) => &[C('ʒ')],
-                    'j' => &[C('ʒ')],
-                    'b' => &[C('b')],
-                    'd' => &[C('d')],
-                    'f' => &[C('f')],
-                    'g' => &[C('g')],
-                    'l' => &[C('l')],
-                    'm' => &[C('m')],
-                    'n' => &[C('n')],
-                    'p' => &[C('p')],
-                    'r' => &[C('r')],
-                    't' => &[C('t')],
-                    'v' => &[C('v')],
-                    'w' => &[C('w')],
-                    'z' => &[C('z')],
-                    '0' => &[C('0')],
-                    '1' => &[C('1')],
-                    '2' => &[C('2')],
-                    '3' => &[C('3')],
-                    '4' => &[C('4')],
-                    '5' => &[C('5')],
-                    '6' => &[C('6')],
-                    '7' => &[C('7')],
-                    '8' => &[C('8')],
-                    '9' => &[C('9')],
-                    _ => &[],
-                },
-                1,
-            )
+        let nasal = |vowels: usize| is_n(at(vowels)) && !is_vowel(at(vowels + 1)) && !is_n(at(vowels + 1));
+        let (sounds, taken): (&[Sound], usize) = match letter {
+            'a' | 'e' if at(1) == Some('i') && nasal(2) => (&[V('ĩ')], 3),
+            'i' | 'y' | 'u' if nasal(1) && !rest.starts_with("um") => (&[V('ĩ')], 2),
+            'a' | 'e' if nasal(1) => (&[V('ã')], 2),
+            'o' if nasal(1) => (&[V('õ')], 2),
+            'e' if place > 0 && ["er", "et", "ez", "ee"].contains(&rest) => (&[V('é')], 2),
+            'e' if place > 1 && ["e", "es"].contains(&rest) => (&[], 2),
+            's' | 't' | 'd' | 'x' | 'z' | 'p' if place > 1 && at(1).is_none() => (&[], 1),
+            's' if at(1) == Some('c') && is_soft(at(2)) => (&[C('s')], 2),
+            's' if is_vowel(before) && is_vowel(at(1)) => (&[C('z')], 1),
+            'g' if at(1) == Some('u') && is_soft(at(2)) => (&[C('g')], 2),
+            'g' if is_soft(at(1)) => (&[C('ʒ')], 1),
+            'c' if is_soft(at(1)) => (&[C('s')], 1),
+            _ => match SPELLINGS.iter().find(|(spelling, _)| rest.starts_with(spelling)) {
+                Some((spelling, sounds)) => (sounds, spelling.chars().count()),
+                None if is_vowel(Some(letter)) => (&[V(letter)], 1),
+                None if letter.is_ascii_alphanumeric() => (&[C(letter)], 1),
+                None => (&[], 1),
+            },
         };
         out.extend_from_slice(sounds);
-        i += taken;
+        before = rest.chars().take(taken).last();
+        place += taken;
+        rest = rest.char_indices().nth(taken).map_or("", |(end, _)| &rest[end..]);
     }
 }
 

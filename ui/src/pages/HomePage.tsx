@@ -1,13 +1,13 @@
-import { useCallback, useState } from 'react';
 import type { KeyToken, Page } from '../backend/contract';
-import { call, updateSettings, useApp } from '../app/store';
+import { updateSettings, useApp } from '../app/store';
 import { hotkeyOption, hotkeyShort, isReady, transcriptionText } from '../app/derived';
 import { KeyCap, deviceName } from '../components/Bits';
 import { LinkButton } from '../components/Button';
 import { RuledSection, ScrollColumn, StepRow, Rule } from '../components/Layout';
 import { isPlural, useI18n } from '../i18n';
 import * as F from '../lib/formats';
-import { HistoryRow } from './HistoryRow';
+import { HistoryRow, useExpanded } from './HistoryRow';
+import { usePermissionSteps } from './usePermissionSteps';
 
 /**
  * Home says where Plume stands, what it wrote, and recalls the gestures. Until set-up is done, it becomes the
@@ -21,12 +21,8 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
   const settings = useApp((s) => s.settings);
   const history = useApp((s) => s.history);
   const stats = useApp((s) => s.stats);
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const toggle = useCallback((id: string, on: boolean) => setExpanded((s) => {
-    const n = new Set(s);
-    if (on) n.add(id); else n.delete(id);
-    return n;
-  }), []);
+  const { expanded, toggle } = useExpanded();
+  const permissionSteps = usePermissionSteps();
 
   const ready = isReady(status, system);
   const key = hotkeyShort(system, settings.hotkey, i18n);
@@ -90,16 +86,7 @@ export function HomePage({ go }: { go: (p: Page) => void }) {
 
       {needsSetup ? (
         <RuledSection title={t('home.setup')}>
-          <StepRow done={!!status.permissions.microphone} title={t('home.step.mic')} detail={t('home.step.micDetail', { device })} button={t('common.allow')}
-            onAction={() => { void call('request_permission', { kind: 'microphone' }); void call('open_system_settings', { pane: 'microphone' }); }} />
-          {system.permissions.includes('accessibility') && (
-            <StepRow done={!!status.permissions.accessibility} title={t('home.step.ax')} detail={t('home.step.axDetail')} button={t('common.allow')}
-              onAction={() => { void call('request_permission', { kind: 'accessibility' }); void call('open_system_settings', { pane: 'accessibility' }); }} />
-          )}
-          {system.fnKeyFree === false && settings.hotkey === 'fn' && (
-            <StepRow done={false} optional title={t('set.fnStep')} detail={t('set.fnStepDetail')} button={t('set.openKeyboard')}
-              onAction={() => void call('open_system_settings', { pane: 'keyboard' })} />
-          )}
+          {permissionSteps}
           <StepRow done={status.transcription.state === 'ready'} title={t('home.step.model')}
             detail={status.transcription.state === 'ready' ? t('home.step.modelReady', { device }) : transcriptionText(status, i18n)} />
           {system.claudeCode && (

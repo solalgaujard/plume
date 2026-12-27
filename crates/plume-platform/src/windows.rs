@@ -24,7 +24,9 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId};
 
-use crate::{lock, AppInfo, FrontApp, Permission, PermissionKind};
+use plume_core::lock;
+
+use crate::{AppInfo, FrontApp, Permission, PermissionKind};
 
 pub use keys::InputListener;
 pub use text::{char_before_cursor, copy_to_clipboard, describe_focus, focused_text, insert_text, read_keyboard_layout, selected_text, selected_text_by_copy, set_accessibility_tree};

@@ -18,7 +18,9 @@ use objc2::{class, msg_send};
 use objc2_app_kit::NSWorkspace;
 use objc2_foundation::{NSData, NSString};
 
-use crate::{lock, AppInfo, FrontApp, Permission, PermissionKind};
+use plume_core::lock;
+
+use crate::{AppInfo, FrontApp, Permission, PermissionKind};
 
 use text::window_title;
 

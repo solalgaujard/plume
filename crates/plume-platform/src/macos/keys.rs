@@ -20,7 +20,9 @@ use core_graphics::event::{
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-use crate::{lock, Hotkey, InputEvent, InputHandler, Key, PlatformError};
+use plume_core::lock;
+
+use crate::{Hotkey, InputEvent, InputHandler, Key, PlatformError};
 
 /// Marks the key presses Plume sends itself, so that the listener ignores them ("DICT").
 const MARKER: i64 = 0x4449_4354;

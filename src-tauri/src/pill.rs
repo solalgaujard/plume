@@ -6,13 +6,14 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use plume_core::{lock, unicode};
 use plume_platform::InputEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 
 use crate::controller::Msg;
-use crate::state::{lock, plume, Plume};
+use crate::state::{plume, Plume};
 
 pub const LABEL: &str = "pill";
 /// In CSS pixels (`PILL_WINDOW` in the contract).
@@ -122,6 +123,18 @@ pub fn place(app: &AppHandle) {
     (inner.origin, inner.unit) = if cfg!(target_os = "macos") { ((x / scale, y / scale), 1.0) } else { ((x, y), scale) };
 }
 
+impl Plume {
+    /// Tells the person something, on the pill.
+    pub fn say(self: &Arc<Self>, fr: &str, en: &str) {
+        self.pill.flash(self, self.lang().pick(fr, en), false);
+    }
+
+    /// Tells the person what went wrong.
+    pub fn alert(self: &Arc<Self>, fr: &str, en: &str) {
+        self.pill.flash(self, self.lang().pick(fr, en), true);
+    }
+}
+
 impl Pill {
     pub fn new(app: AppHandle) -> Pill {
         let (pointer, moves) = mpsc::channel::<Pointer>();
@@ -156,8 +169,10 @@ impl Pill {
         self.send(plume);
     }
 
-    /// Shows a message for a moment. While the person speaks, only an error covers the wave.
-    pub fn flash(&self, plume: &Arc<Plume>, text: &str, is_error: bool, seconds: f64) {
+    /// Shows a message, for the time it takes to notice it and to read it. While the person speaks, only an error covers
+    /// the wave.
+    pub fn flash(&self, plume: &Arc<Plume>, text: &str, is_error: bool) {
+        let read = Duration::from_millis(1_200 + 60 * unicode::count(text) as u64);
         let mut inner = lock(&self.inner);
         if !is_error && matches!(inner.now, Phase::Listening { .. }) {
             return;
@@ -169,7 +184,7 @@ impl Pill {
         self.send(plume);
         let plume = plume.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs_f64(seconds));
+            std::thread::sleep(read);
             if lock(&plume.pill.inner).messages == number {
                 plume.pill.dismiss(&plume);
             }

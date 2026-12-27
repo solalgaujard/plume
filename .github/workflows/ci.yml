@@ -43,6 +43,13 @@ jobs:
 
       - name: Interface
         run: npm ci && npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build
+      # These two numbers only go down. Something must leave before something comes in.
+      - name: The code stays small
+        run: |
+          git ls-files '*.rs' '*.ts' '*.tsx' '*.css' '*.cpp' | xargs wc -l | sort -rn | awk '
+            $2 == "total" && $1 > 20300 { print "too much code: " $1 " lines"; bad = 1 }
+            $2 != "total" && $1 > 1100 { print "too long a file: " $0; bad = 1 }
+            END { exit bad }'
       - name: Lint
         run: cargo clippy --workspace --all-targets --release -- -D warnings
       - name: Tests

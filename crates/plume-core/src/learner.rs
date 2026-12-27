@@ -170,7 +170,7 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 mod tests {
     use super::*;
 
-    const ORDINARY: [&str; 12] = ["le", "prompt", "est", "prêt", "julien", "passe", "demain", "client", "vient", "lundi", "une", "agence"];
+    const ORDINARY: [&str; 11] = ["le", "prompt", "est", "prêt", "passe", "demain", "client", "vient", "lundi", "une", "agence"];
 
     fn learned(from: &str, to: &str) -> Vec<String> {
         corrections(from, to, &|word| ORDINARY.contains(&word.to_lowercase().as_str())).into_iter().map(|f| format!("{} → {}", f.from, f.to)).collect()
